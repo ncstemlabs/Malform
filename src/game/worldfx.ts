@@ -6,12 +6,14 @@ import { damageEnemy, damagePlayer, explodeAt } from './combat';
 // ─────────────────────── spawn helpers ───────────────────────
 
 export const spawnParticle = (game: Game, p: Particle) => {
-  if (game.particles.length > 900) game.particles.splice(0, 80);
+  const cap = game.particleCap();
+  if (game.particles.length > cap) game.particles.splice(0, Math.ceil(cap * 0.09));
   game.particles.push(p);
 };
 
 export const spawnBurst = (game: Game, x: number, y: number, count: number, color: string, speed: number, duration: number, kind: Particle['kind'], color2?: string) => {
-  for (let i = 0; i < count; i++) {
+  const scaled = Math.max(1, Math.round(count * game.fxScale()));
+  for (let i = 0; i < scaled; i++) {
     const a = rand(0, TAU);
     const sp = speed * rand(0.25, 1);
     const life = duration * rand(0.55, 1.1);
@@ -857,7 +859,7 @@ export const collectDynamicLights = (game: Game) => {
     if (slot.muzzleFlash > 0.05) {
       const rt = run.guns![key];
       const ang = p.aimAngle;
-      lights.push({ x: p.x + Math.cos(ang) * 48, y: p.y + Math.sin(ang) * 48, radius: 210, color: rt.color, strength: clamp(slot.muzzleFlash, 0, 1) * 0.95 });
+      lights.push({ x: p.x + Math.cos(ang) * 48, y: p.y + Math.sin(ang) * 48, radius: 260, color: rt.color, strength: clamp(slot.muzzleFlash, 0, 1) * 1.05 });
     }
   }
   for (const q of game.projectiles) {
@@ -894,9 +896,11 @@ export const collectDynamicLights = (game: Game) => {
     }
   }
   for (const pk of game.pickups) {
-    if (pk.kind === 'charm_gold') lights.push({ x: pk.x, y: pk.y, radius: 70, color: '#ffd24a', strength: 0.5 });
-    else if (pk.kind === 'health') lights.push({ x: pk.x, y: pk.y, radius: 55, color: '#70f0b0', strength: 0.4 });
-    else if (pk.kind === 'charm_red') lights.push({ x: pk.x, y: pk.y, radius: 50, color: '#ff4f5e', strength: 0.35 });
+    if (pk.kind === 'charm_gold') lights.push({ x: pk.x, y: pk.y, radius: 74, color: '#ffd24a', strength: 0.55 });
+    else if (pk.kind === 'health') lights.push({ x: pk.x, y: pk.y, radius: 58, color: '#70f0b0', strength: 0.46 });
+    else if (pk.kind === 'ammo') lights.push({ x: pk.x, y: pk.y, radius: 54, color: '#ffc46a', strength: 0.42 });
+    else if (pk.kind === 'charm_green') lights.push({ x: pk.x, y: pk.y, radius: 46, color: '#69f09a', strength: 0.32 });
+    else if (pk.kind === 'charm_red') lights.push({ x: pk.x, y: pk.y, radius: 52, color: '#ff4f5e', strength: 0.38 });
   }
   for (const q of game.enemyProjectiles) lights.push({ x: q.x, y: q.y, radius: 65, color: q.color, strength: 0.55 });
   for (const th of game.thrown) lights.push({ x: th.x, y: th.y, radius: 60, color: th.kind === 'molotov' ? '#ff8a3c' : th.kind === 'shock_mine' ? '#77e6ff' : '#ffb45e', strength: 0.4 });

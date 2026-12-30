@@ -85,7 +85,8 @@ export interface LightDef {
   intensity: number;
   flicker: number; // 0 steady, >0 random flicker
   broken?: boolean;
-  kind: 'street' | 'neon' | 'flood';
+  kind: 'street' | 'neon' | 'flood' | 'headlight';
+  /** Street lamps: pole arm direction (-1/1). Headlights: beam angle in radians. */
   dir?: number;
 }
 
@@ -304,6 +305,14 @@ export const buildWorld = (): WorldData => {
   neon(1525, 1560, '#66d9ff', 150, 0.1);
   neon(430, 2032, '#ffae42', 130, 0.2);
   neon(1330, 250, '#ffd08a', 130, 0.15);
+  // Abandoned vehicles left with their headlights on: directional beams that cut the dark.
+  const headlight = (x: number, y: number, dir: number, color = '#ffe2b0', radius = 250, flicker = 0.08) =>
+    lights.push({ x, y, radius, color, intensity: 0.85, flicker, kind: 'headlight', dir });
+  headlight(734, 1142, 0, '#d9ecff', 265, 0.06); // police cruiser across Vesper
+  headlight(1065, 1706, Math.PI / 2, '#e9f4ff', 255, 0.1); // ambulance on Ash St
+  headlight(2622, 1002, 0, '#ffe2b0', 245, 0.14); // pickup on Vesper
+  headlight(2960, 1780, 0, '#ffe7bc', 285, 0.05); // military truck at evac
+  headlight(1049, 667, Math.PI / 2, '#ffe2b0', 230, 0.2); // stalled van on Ash St
   // Evac floodlights
   lights.push({ x: 2420, y: 1300, radius: 250, color: '#e6f4ff', intensity: 0.85, flicker: 0.05, kind: 'flood' });
   lights.push({ x: 3050, y: 1510, radius: 240, color: '#e6f4ff', intensity: 0.85, flicker: 0.05, kind: 'flood' });

@@ -1,6 +1,9 @@
 import type { BossId, SlotKey } from './types';
 import { WEAPONS, STARTER_WEAPONS } from '../data/weapons';
 
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+export const GRAPHICS_PRESETS: GraphicsQuality[] = ['low', 'medium', 'high'];
+
 export interface Settings {
   masterVolume: number;
   sfxVolume: number;
@@ -8,6 +11,7 @@ export interface Settings {
   screenShake: boolean;
   damageNumbers: boolean;
   showMinimap: boolean;
+  graphics: GraphicsQuality;
 }
 
 export interface Stats {
@@ -47,6 +51,7 @@ const defaultSettings = (): Settings => ({
   screenShake: true,
   damageNumbers: true,
   showMinimap: true,
+  graphics: 'high',
 });
 
 const defaultStats = (): Stats => ({
@@ -88,6 +93,7 @@ export const loadProfile = (): Profile => {
     };
     p.coins = Math.max(0, Number.isFinite(p.coins) ? Math.floor(p.coins) : 0);
     p.headshotTraining = Math.max(0, Math.min(TRAINING_MAX_RANK, Math.floor(p.headshotTraining || 0)));
+    if (!GRAPHICS_PRESETS.includes(p.settings.graphics)) p.settings.graphics = 'high';
     p.unlockedWeapons = Array.from(new Set([...STARTER_WEAPONS, ...(Array.isArray(parsed.unlockedWeapons) ? parsed.unlockedWeapons : [])])).filter(
       (id) => !!WEAPONS[id],
     );

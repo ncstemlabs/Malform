@@ -106,7 +106,7 @@ const startReload = (game: Game, key: 'primary' | 'secondary', silent = false): 
   slot.reloadDuration = Math.max(0.25, rt.reloadTime);
   slot.reloadTimer = slot.reloadDuration;
   slot.burstLeft = 0;
-  if (!silent) game.audio.play('reload_start');
+  if (!silent) game.audio.reload(rt.sound, 'start');
   return true;
 };
 
@@ -122,7 +122,8 @@ const tickReload = (game: Game, key: 'primary' | 'secondary', dt: number) => {
     const take = Math.min(need, slot.reserve);
     slot.mag += take;
     slot.reserve -= take;
-    game.audio.play('reload_end');
+    const rt = run.guns![key];
+    game.audio.reload(rt.sound, 'end');
     const p = game.player;
     game.spawnBurst(p.x, p.y, 5, '#ffd88a', 70, 0.35, 'spark');
   }

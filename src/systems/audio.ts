@@ -176,9 +176,39 @@ export class AudioSystem {
     }
   }
 
+  /** Weapon-class reload foley: shell-by-shell for shotguns, cylinder clicks for revolvers, mag swaps for rifles. */
+  reload(kind: string, phase: 'start' | 'end') {
+    if (!this.ctx) return;
+    if (phase === 'start') {
+      if (!this.gate('reload', 0.1)) return;
+      if (kind === 'shotgun') {
+        this.noise(0.045, 0.16, 'highpass', 1900, 900, 0, 0.8); this.tone('square', 300, 220, 0.03, 0.07, 0.02);
+        this.noise(0.05, 0.14, 'highpass', 1500, 800, 0.1, 0.8); this.tone('square', 320, 240, 0.03, 0.07, 0.12);
+      } else if (kind === 'revolver') {
+        for (let i = 0; i < 4; i++) this.tone('square', 520 - i * 30, 360, 0.02, 0.07, i * 0.045);
+      } else if (kind === 'rifle' || kind === 'burst' || kind === 'minigun' || kind === 'crossbow') {
+        this.tone('square', 300, 180, 0.05, 0.09); this.noise(0.07, 0.13, 'bandpass', 1300, 500, 0.05, 1.0);
+      } else {
+        this.tone('square', 380, 250, 0.035, 0.08); this.noise(0.045, 0.09, 'highpass', 1900, 1000, 0.07);
+      }
+    } else {
+      if (!this.gate('reloadend', 0.06)) return;
+      if (kind === 'shotgun') {
+        this.tone('square', 420, 560, 0.035, 0.09); this.noise(0.05, 0.16, 'highpass', 2200, 1000, 0.02, 0.7);
+      } else if (kind === 'revolver') {
+        this.tone('square', 480, 660, 0.03, 0.09); this.tone('square', 620, 760, 0.03, 0.08, 0.05);
+      } else {
+        this.noise(0.045, 0.15, 'highpass', 2100, 1000); this.tone('square', 520, 720, 0.04, 0.08, 0.03);
+      }
+    }
+  }
+
   play(name: string, intensity = 1) {
     if (!this.ctx) return;
     switch (name) {
+      case 'step':
+        if (this.gate('step', 0.2)) this.noise(0.07, 0.055, 'bandpass', 900, 380, 0, 0.9);
+        break;
       case 'empty':
         if (this.gate('empty', 0.18)) this.tone('square', 900, 500, 0.025, 0.08);
         break;

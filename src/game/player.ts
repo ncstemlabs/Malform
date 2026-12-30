@@ -81,7 +81,12 @@ export const updatePlayer = (game: Game, dt: number) => {
     p.stepTimer -= dt;
     if (p.stepTimer <= 0 && sp > 120) {
       p.stepTimer = 0.26;
-      game.spawnDust(p.x, p.y + 8, 1, 'rgba(160,175,190,0.25)');
+      const wet = game.weather.wetness;
+      game.spawnDust(p.x, p.y + 8, 1, wet > 0.4 ? 'rgba(150,185,215,0.34)' : 'rgba(160,175,190,0.25)');
+      if (wet > 0.35) {
+        game.audio.play('step');
+        game.spawnBurst(p.x - p.vx * 0.03, p.y + 6, 2, 'rgba(175,210,240,0.85)', 60, 0.22, 'spark');
+      }
     }
   } else {
     p.walkPhase *= 0.9;
@@ -231,9 +236,25 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
   const slot = run[current];
   const rt = run.guns![current];
   const recoil = Math.min(1, slot.recoil);
+  // Weapon animation: recoil kick from drawHeldWeapon, idle/walk sway, and a reload dip with a spare magazine.
+  const reloadT = slot.reloading ? 1 - clamp(slot.reloadTimer / Math.max(0.01, slot.reloadDuration), 0, 1) : 0;
+  const reloadDip = slot.reloading ? Math.sin(reloadT * Math.PI) : 0;
+  const idleSway = p.moving ? Math.sin(p.walkPhase) * 1.1 : Math.sin(time * 1.8) * 0.7;
   ctx.save();
-  ctx.translate(10, 9);
+  ctx.translate(10, 9 + idleSway * 0.6);
+  ctx.rotate(reloadDip * 0.42);
+  ctx.translate(-reloadDip * 5, reloadDip * 7);
   drawHeldWeapon(ctx, rt.def.icon, rt.color, recoil);
+  if (slot.reloading && reloadDip > 0.12) {
+    ctx.save();
+    ctx.translate(-3, 12 + reloadDip * 10);
+    ctx.rotate(0.35 * reloadDip);
+    ctx.fillStyle = '#232c35';
+    ctx.fillRect(-3.5, 0, 7, 14);
+    ctx.fillStyle = '#e2b45c';
+    ctx.fillRect(-3.5, 0, 7, 3);
+    ctx.restore();
+  }
   ctx.restore();
   // support arm
   ctx.strokeStyle = '#2e3e4f'; ctx.lineWidth = 7; ctx.lineCap = 'round';

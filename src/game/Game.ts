@@ -1,6 +1,6 @@
 import { clamp, dist, formatTime, pickWeighted, rand, randInt, TAU } from '../core/utils';
 import { baseHeadshotChance, clearProfile, createDefaultProfile, loadProfile, saveProfile, trainingCost } from '../core/storage';
-import type { Profile } from '../core/storage';
+import type { GraphicsQuality, Profile } from '../core/storage';
 import type { BossId, EnemyKind, GameState, SlotKey } from '../core/types';
 import { WEAPONS, buildGunRuntime, buildMeleeRuntime, buildUtilityRuntime, createBaseStats } from '../data/weapons';
 import type { CombatStats, GunRuntime } from '../data/weapons';
@@ -155,6 +155,7 @@ export class Game {
     });
     this.applyAudioSettings();
     this.ui.applySettings();
+    document.documentElement.dataset.graphics = this.profile.settings.graphics;
     if (!this.profile.tutorialComplete) {
       this.startTutorial();
     } else {
@@ -169,10 +170,26 @@ export class Game {
     this.audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume);
   }
 
+  quality(): GraphicsQuality {
+    return this.profile.settings.graphics;
+  }
+
+  /** Scales spawned effect counts with the graphics preset. */
+  fxScale(): number {
+    const q = this.profile.settings.graphics;
+    return q === 'low' ? 0.5 : q === 'medium' ? 0.78 : 1;
+  }
+
+  particleCap(): number {
+    const q = this.profile.settings.graphics;
+    return q === 'low' ? 380 : q === 'medium' ? 650 : 900;
+  }
+
   resize() {
     this.screenW = window.innerWidth;
     this.screenH = window.innerHeight;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cap = this.profile.settings.graphics === 'low' ? 1 : this.profile.settings.graphics === 'medium' ? 1.5 : 2;
+    this.dpr = Math.min(window.devicePixelRatio || 1, cap);
     this.canvas.width = Math.round(this.screenW * this.dpr);
     this.canvas.height = Math.round(this.screenH * this.dpr);
     this.cam.zoom = clamp(Math.min(this.screenW / 1280, this.screenH / 800), 0.72, 1.38);
@@ -503,10 +520,14 @@ export class Game {
     this.ui.showLoadout();
   }
 
-  setSetting(key: keyof Profile['settings'], value: number | boolean) {
+  setSetting(key: keyof Profile['settings'], value: number | boolean | string) {
     const s = this.profile.settings;
-    (s as unknown as Record<string, number | boolean>)[key] = value;
+    (s as unknown as Record<string, number | boolean | string>)[key] = value;
     this.applyAudioSettings();
+    if (key === 'graphics') {
+      document.documentElement.dataset.graphics = String(value);
+      this.resize();
+    }
     this.saveNow();
     this.ui.applySettings();
   }
@@ -934,7 +955,15 @@ export class Game {
     if (!run) return;
     this.messageCooldown = Math.max(0, this.messageCooldown - dt);
     run.elapsed += dt;
-    this.difficulty.update(dt, run.elapsed);
+    // Live battlefield pressure feeds the danger meter alongside the spawn clock.
+    const bossActive = this.enemies.some((e) => e.boss && !e.dead);
+    let threat = 0;
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      threat += e.boss ? 4 : e.kind === 'elite' ? 2 : e.kind === 'screamer' ? 1.4 : 1;
+    }
+    const pressure = run.mode === 'normal' ? clamp(threat / Math.max(6, this.difficulty.current.maxEnemies * 0.9), 0, 1) : 0;
+    this.difficulty.update(dt, run.elapsed, pressure, bossActive);
     const struck = this.weather.update(dt);
     if (struck) this.audio.play('thunder');
     this.audio.setAmbience(this.profile.settings.ambienceVolume, this.weather.params.rain, this.weather.params.fog);
@@ -1047,7 +1076,8 @@ export class Game {
     ctx.scale(cam.zoom, cam.zoom);
     ctx.translate(-cam.x, -cam.y);
 
-    drawWorldBase(ctx, this.world, this.bgCanvas, this.weather, cam, time);
+    const quality = this.quality();
+    drawWorldBase(ctx, this.world, this.bgCanvas, this.weather, cam, time, quality);
     drawGroundFx(ctx, this, time);
     drawCorpses(ctx, this, time);
     drawPickups(ctx, this, time);
@@ -1067,7 +1097,7 @@ export class Game {
     renderLighting(ctx, {
       world: this.world, weather: this.weather, playerX: this.player.x, playerY: this.player.y, aimAngle: this.player.aimAngle,
       flashlightRange: run.currentGun === 'primary' ? run.guns!.primary.range : run.guns!.secondary.range,
-      dynamicLights, cam, screenW: w, screenH: h, time,
+      dynamicLights, cam, screenW: w, screenH: h, time, quality,
     });
     if (lowHp) {
       const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25, w / 2, h / 2, Math.max(w, h) * 0.68);
@@ -1077,7 +1107,7 @@ export class Game {
     }
     // Weather particles, rain, fog, lightning (screen space)
     const overlayDt = this.state === 'playing' ? dt : 0;
-    this.weather.renderOverlay(ctx, w, h, overlayDt, time, cam.x, cam.y);
+    this.weather.renderOverlay(ctx, w, h, overlayDt, time, cam.x, cam.y, quality);
     // Flash brightening during lightning
     if (flash > 0.02) {
       ctx.save(); ctx.globalCompositeOperation = 'screen';
@@ -1144,7 +1174,8 @@ export class Game {
     ctx.translate(w / 2, h / 2);
     ctx.scale(zoom, zoom);
     ctx.translate(-cam.x, -cam.y);
-    drawWorldBase(ctx, this.world, this.bgCanvas, this.menuWeather, cam, time);
+    const quality = this.quality();
+    drawWorldBase(ctx, this.world, this.bgCanvas, this.menuWeather, cam, time, quality);
     // warm flare & drifting embers in the background scene
     ctx.globalCompositeOperation = 'lighter';
     const gl = ctx.createRadialGradient(cam.x + 150, cam.y + 50, 0, cam.x + 150, cam.y + 50, 380);
@@ -1161,9 +1192,9 @@ export class Game {
     ];
     renderLighting(ctx, {
       world: this.world, weather: this.menuWeather, playerX: cam.x + 150, playerY: cam.y + 40, aimAngle: 2.5, flashlightRange: 460,
-      dynamicLights: dyn, cam, screenW: w, screenH: h, time,
+      dynamicLights: dyn, cam, screenW: w, screenH: h, time, quality,
     });
-    this.menuWeather.renderOverlay(ctx, w, h, this.lastDt, time, cam.x, cam.y);
+    this.menuWeather.renderOverlay(ctx, w, h, this.lastDt, time, cam.x, cam.y, quality);
     this.drawVignette(ctx, w, h);
     // Left-side dark gradient so menu text stays readable
     const lg = ctx.createLinearGradient(0, 0, w, 0);

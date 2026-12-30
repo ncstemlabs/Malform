@@ -6,8 +6,8 @@ import type { UpgradeCard } from '../data/upgrades';
 import { SHOP_CATEGORIES, SHOP_ITEMS, getShopView } from '../data/shop';
 import type { ShopCategory } from '../data/shop';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
-import { trainingCost, TRAINING_MAX_RANK, baseHeadshotChance, MAX_HEADSHOT_CHANCE } from '../core/storage';
-import type { Profile } from '../core/storage';
+import { trainingCost, TRAINING_MAX_RANK, baseHeadshotChance, MAX_HEADSHOT_CHANCE, GRAPHICS_PRESETS } from '../core/storage';
+import type { GraphicsQuality, Profile } from '../core/storage';
 import type { BossId, Rarity, SlotKey } from '../core/types';
 import { bossEntryAt } from '../systems/difficulty';
 import { districtAt } from '../world/world';
@@ -160,6 +160,12 @@ export class UI {
     if (this.$['hud-br']) this.$['hud-br'].style.display = this.game.profile.settings.showMinimap ? '' : 'none';
     // If settings is open, sync controls without rebuilding the DOM.
     const s = this.game.profile.settings;
+    document.documentElement.dataset.graphics = s.graphics;
+    this.overlay.querySelectorAll<HTMLElement>('[data-setting-graphics]').forEach((el) => {
+      const active = el.dataset.settingGraphics === s.graphics;
+      el.classList.toggle('active', active);
+      el.setAttribute('aria-pressed', String(active));
+    });
     this.overlay.querySelectorAll<HTMLInputElement>('[data-setting-range]').forEach((el) => {
       const key = el.dataset.settingRange as keyof typeof s;
       const v = Math.round(Number(s[key]) * 100);
@@ -462,6 +468,10 @@ export class UI {
             ${range('sfxVolume', 'Combat & effects', 'Weapons, hits, pickups, upgrades and bosses.')}
             ${range('ambienceVolume', 'Ambience', 'City drone, rain, wind and storm atmosphere.')}
             <div class="section-title spaced"><span class="eyebrow">DISPLAY & FEEDBACK</span><h3>GAMEPLAY</h3></div>
+            <div class="set-row">
+              <div class="set-copy"><b>Graphics preset</b><span>${s.graphics === 'low' ? 'Fastest. No bloom, fewer particles, rain and reflections.' : s.graphics === 'medium' ? 'Balanced lighting, bloom, reflections and weather.' : 'Full lighting, bloom, mirrored puddles, dense weather and effects.'}</span></div>
+              <div class="set-control seg">${GRAPHICS_PRESETS.map((q: GraphicsQuality) => `<button type="button" class="seg-btn ${s.graphics === q ? 'active' : ''}" data-setting-graphics="${q}" aria-pressed="${s.graphics === q}">${q.toUpperCase()}</button>`).join('')}</div>
+            </div>
             ${toggle('screenShake', 'Screen shake', 'Impact shake from explosions, bosses and heavy weapons.')}
             ${toggle('damageNumbers', 'Damage numbers', 'Floating damage values on hit. Headshot callouts stay visible.')}
             ${toggle('showMinimap', 'Minimap', 'Tactical city minimap in the bottom-right corner.')}
@@ -727,6 +737,18 @@ export class UI {
 
   private onOverlayClick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
+    const gfxBtn = target?.closest<HTMLElement>('[data-setting-graphics]');
+    if (gfxBtn && !target?.closest('[data-action]')) {
+      const q = gfxBtn.dataset.settingGraphics as GraphicsQuality;
+      const g = this.game;
+      if (q && g.profile.settings.graphics !== q) {
+        g.audio.unlock();
+        g.audio.play('click');
+        g.setSetting('graphics', q);
+        this.renderSettings();
+      }
+      return;
+    }
     const btn = target?.closest<HTMLElement>('[data-action]');
     if (!btn || btn.hasAttribute('disabled')) return;
     const action = btn.dataset.action;

@@ -68,10 +68,25 @@ export interface DifficultyOutput {
   packBonus: number;
 }
 
-export const computeDifficulty = (t: number): DifficultyOutput => {
+const tierForProgress = (p: number) => {
   let tier = 0;
-  for (let i = 0; i < DANGER_STARTS.length; i++) if (t >= DANGER_STARTS[i]) tier = i;
-  const raw = clamp(t / DANGER_FULL_AT, 0, 1);
+  for (let i = 1; i < DANGER_STARTS.length; i++) {
+    if (p >= DANGER_STARTS[i] / DANGER_FULL_AT - 1e-9) tier = i;
+  }
+  return tier;
+};
+
+/**
+ * Danger is driven by the spawn-intensity clock AND the live battlefield:
+ * heavy enemy pressure and active bosses push the meter ahead of the clock.
+ * The clock stays the floor, so NIGHTMARE (100%) still arrives at 20:00 at the latest.
+ */
+export const computeDifficulty = (t: number, pressure = 0, bossActive = false): DifficultyOutput => {
+  const timeProgress = clamp(t / DANGER_FULL_AT, 0, 1);
+  const live = clamp(pressure, 0, 1);
+  const boost = Math.min(0.22, live * 0.12 + (bossActive ? 0.08 : 0));
+  const raw = clamp(timeProgress + (1 - timeProgress) * boost, 0, 1);
+  const tier = tierForProgress(raw);
   const fill = Math.max(0.022, raw);
   let weights = weightTable[0].w;
   for (const row of weightTable) if (t >= row.t) weights = row.w;
@@ -95,6 +110,8 @@ export const computeDifficulty = (t: number): DifficultyOutput => {
 export class DifficultySystem {
   elapsed = 0;
   current: DifficultyOutput = computeDifficulty(0);
+  /** Smoothed bar value so live pressure changes glide instead of snapping. */
+  private smooth = 0.022;
   /** Tutorial can override the visible danger progress without changing spawn logic. */
   overrideFill: number | null = null;
   overrideLabel: string | null = null;
@@ -102,13 +119,18 @@ export class DifficultySystem {
   reset() {
     this.elapsed = 0;
     this.current = computeDifficulty(0);
+    this.smooth = this.current.fill;
     this.overrideFill = null;
     this.overrideLabel = null;
   }
 
-  update(dt: number, time: number) {
+  update(dt: number, time: number, pressure = 0, bossActive = false) {
     this.elapsed = dt;
-    this.current = computeDifficulty(time);
+    this.current = computeDifficulty(time, pressure, bossActive);
+    const target = this.current.fill;
+    const k = 1 - Math.exp(-2.6 * Math.max(0, dt));
+    this.smooth += (target - this.smooth) * k;
+    if (Math.abs(target - this.smooth) < 0.0004) this.smooth = target;
   }
 
   displayLabel(): string {
@@ -116,11 +138,11 @@ export class DifficultySystem {
   }
 
   displayFill(): number {
-    return this.overrideFill ?? this.current.fill;
+    return this.overrideFill ?? Math.max(0.022, clamp(this.smooth, 0, 1));
   }
 
   displayColor(): string {
-    return pickColor(COLOR_STOPS, this.overrideFill ?? this.current.progress);
+    return pickColor(COLOR_STOPS, this.overrideFill ?? clamp(this.smooth, 0, 1));
   }
 }
 

@@ -1,7 +1,8 @@
-import { TAU, formatTime, mixHex, mulberry32, rgba, roundRect } from '../core/utils';
+import { TAU, clamp, formatTime, mixHex, mulberry32, rgba, roundRect } from '../core/utils';
 import type { District, LightDef, WorldData, BuildingDef, VehicleDef } from './world';
 import { SIDEWALK_PAD } from './world';
 import type { WeatherSystem } from '../systems/weather';
+import type { GraphicsQuality } from '../core/storage';
 
 export interface CameraView {
   x: number;
@@ -1020,61 +1021,100 @@ const lightFlicker = (l: LightDef, time: number) => {
 
 export const lightStrength = (l: LightDef, time: number) => lightFlicker(l, time);
 
-/** Draw world background, puddles, reflections and soft glows under entities. */
+/** Draw world background, puddles, mirrored reflections, wet-road sheen and soft glows under entities. */
 export const drawWorldBase = (
   ctx: CanvasRenderingContext2D, world: WorldData, bg: HTMLCanvasElement, weather: WeatherSystem, cam: CameraView, time: number,
+  quality: GraphicsQuality = 'high',
 ) => {
-  ctx.drawImage(bg, 0, 0);
   const left = cam.x - cam.viewW / 2 - 80;
   const right = cam.x + cam.viewW / 2 + 80;
   const top = cam.y - cam.viewH / 2 - 80;
   const bottom = cam.y + cam.viewH / 2 + 80;
+  // Blit only the visible slice of the pre-rendered city instead of the whole 3360x2280 canvas.
+  const bx0 = clamp(Math.floor(left), 0, world.w);
+  const by0 = clamp(Math.floor(top), 0, world.h);
+  const bx1 = clamp(Math.ceil(right), 0, world.w);
+  const by1 = clamp(Math.ceil(bottom), 0, world.h);
+  if (bx1 > bx0 && by1 > by0) ctx.drawImage(bg, bx0, by0, bx1 - bx0, by1 - by0, bx0, by0, bx1 - bx0, by1 - by0);
   const wet = weather.wetness;
   const rain = weather.params.rain;
+  const ripple = weather.params.wind;
 
-  // Puddles: wet sheen, reflections of nearby lights, rain ripples
+  // Wet pavement: damp asphalt darkens and cools as rain falls and stays slick afterwards.
+  if (wet > 0.05) {
+    ctx.fillStyle = `rgba(7,16,26,${0.2 * wet})`;
+    ctx.fillRect(left, top, right - left, bottom - top);
+  }
+
+  // Puddles: the rendered city is mirrored into the water in rippling bands, then light streaks and rain rings are layered on top.
   for (const p of world.puddles) {
     if (p.x + p.rx < left || p.x - p.rx > right || p.y + p.ry < top || p.y - p.ry > bottom) continue;
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(p.rot);
-    // dark reflective base
-    ctx.fillStyle = `rgba(7,13,21,${0.45 + wet * 0.25})`;
+    // dark basin
+    ctx.fillStyle = `rgba(6,12,20,${0.4 + wet * 0.26})`;
     ctx.beginPath(); ctx.ellipse(0, 0, p.rx, p.ry, 0, 0, TAU); ctx.fill();
+
+    // Mirrored world reflection, clipped to the water surface.
+    if (quality !== 'low' && wet > 0.1) {
+      ctx.save();
+      ctx.beginPath(); ctx.ellipse(0, 0, p.rx * 0.95, p.ry * 0.9, 0, 0, TAU); ctx.clip();
+      const srcX = p.x - p.rx * 1.3;
+      const srcW = p.rx * 2.6;
+      const srcH = p.ry * 2.4;
+      const srcTop = p.y - p.ry * 1.05;
+      const bands = quality === 'high' ? 6 : 3;
+      ctx.globalAlpha = clamp(0.1 + wet * 0.5, 0, 0.6);
+      for (let i = 0; i < bands; i++) {
+        const t0 = i / bands;
+        const t1 = (i + 1) / bands;
+        const dstY = -p.ry + p.ry * 2 * t0;
+        const dstH = p.ry * 2 * (t1 - t0) + 0.8;
+        const sy = srcTop + srcH * (1 - t1);
+        const off = Math.sin(time * (1.8 + ripple) + p.seed + i * 1.37) * (1.4 + rain * 2.6) * (0.5 + t0);
+        ctx.drawImage(bg, srcX, sy, srcW, srcH / bands, -p.rx * 1.3 + off, dstY, p.rx * 2.6, dstH);
+      }
+      ctx.restore();
+    }
+
     // sky sheen
     const sheen = ctx.createLinearGradient(0, -p.ry, 0, p.ry);
-    sheen.addColorStop(0, `rgba(130,170,200,${0.1 + wet * 0.12})`);
+    sheen.addColorStop(0, `rgba(130,170,200,${0.08 + wet * 0.12})`);
     sheen.addColorStop(1, 'rgba(20,35,50,0.02)');
     ctx.fillStyle = sheen; ctx.beginPath(); ctx.ellipse(0, 0, p.rx, p.ry, 0, 0, TAU); ctx.fill();
-    ctx.strokeStyle = `rgba(175,205,225,${0.08 + wet * 0.18})`;
-    ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.ellipse(0, 0, p.rx, p.ry, 0, 0, TAU); ctx.stroke();
 
-    // clipped reflections
+    // clipped light streaks
     ctx.save();
     ctx.beginPath(); ctx.ellipse(0, 0, p.rx * 0.94, p.ry * 0.9, 0, 0, TAU); ctx.clip();
-    for (const l of world.lights) {
-      if (l.broken) continue;
-      const dx = l.x - p.x;
-      const dy = l.y - p.y;
-      if (Math.abs(dx) > 230 || Math.abs(dy) > 230) continue;
-      const flick = lightFlicker(l, time);
-      const shimmer = 0.7 + 0.3 * Math.sin(time * 3 + l.x * 0.05 + p.seed);
-      const alpha = Math.min(0.55, wet * l.intensity * flick * shimmer * (1 - Math.min(1, Math.hypot(dx, dy) / 240)) * 0.75);
-      if (alpha < 0.02) continue;
-      const gx = Math.max(-p.rx * 0.8, Math.min(p.rx * 0.8, dx * 0.35));
-      const rg = ctx.createLinearGradient(gx, -p.ry, gx, p.ry);
-      rg.addColorStop(0, rgba(l.color, alpha));
-      rg.addColorStop(0.45, rgba(l.color, alpha * 0.5));
-      rg.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = rg;
-      ctx.fillRect(gx - 9 - p.seed % 5, -p.ry, 20 + (p.seed % 9), p.ry * 2);
+    if (quality !== 'low') {
+      for (const l of world.lights) {
+        if (l.broken) continue;
+        const dx = l.x - p.x;
+        const dy = l.y - p.y;
+        if (Math.abs(dx) > 240 || Math.abs(dy) > 240) continue;
+        const flick = lightFlicker(l, time);
+        const shimmer = 0.72 + 0.28 * Math.sin(time * 3 + l.x * 0.05 + p.seed);
+        const falloff = 1 - Math.min(1, Math.hypot(dx, dy) / 250);
+        const alpha = Math.min(0.6, (0.12 + wet * 0.75) * l.intensity * flick * shimmer * falloff);
+        if (alpha < 0.02) continue;
+        const gx = Math.max(-p.rx * 0.8, Math.min(p.rx * 0.8, dx * 0.35));
+        const rg = ctx.createLinearGradient(gx, -p.ry, gx, p.ry);
+        rg.addColorStop(0, rgba(l.color, alpha));
+        rg.addColorStop(0.45, rgba(l.color, alpha * 0.5));
+        rg.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = rg;
+        ctx.fillRect(gx - 9 - (p.seed % 5), -p.ry, 20 + (p.seed % 9), p.ry * 2);
+      }
     }
     ctx.restore();
 
-    // rain ripples
+    // wet rim + ripples
+    ctx.strokeStyle = `rgba(185,215,235,${0.07 + wet * 0.2})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.ellipse(0, 0, p.rx, p.ry, 0, 0, TAU); ctx.stroke();
     if (rain > 0.05) {
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < (quality === 'low' ? 1 : 3); i++) {
         const phase = (time * (0.8 + i * 0.13) + p.seed * 0.137 + i * 0.37) % 1;
         const ox = (Math.sin(p.seed * (i + 2) * 3.1) * 0.55) * p.rx;
         const oy = (Math.cos(p.seed * (i + 1) * 2.3) * 0.5) * p.ry;
@@ -1087,22 +1127,57 @@ export const drawWorldBase = (
     ctx.restore();
   }
 
-  // Soft additive light bloom on ground
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (const l of world.lights) {
-    if (l.x + l.radius < left || l.x - l.radius > right || l.y + l.radius < top || l.y - l.radius > bottom) continue;
-    const strength = lightFlicker(l, time);
-    if (strength <= 0.01) continue;
-    const rad = l.radius * (l.kind === 'flood' ? 1.15 : 0.95);
-    const g = ctx.createRadialGradient(l.x, l.y, 0, l.x, l.y, rad);
-    g.addColorStop(0, rgba(l.color, 0.16 * strength * l.intensity));
-    g.addColorStop(0.5, rgba(l.color, 0.06 * strength * l.intensity));
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(l.x - rad, l.y - rad, rad * 2, rad * 2);
+  // Soft additive light bloom and wet-road specular pools below every lamp (skipped on the low preset).
+  if (quality !== 'low') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const l of world.lights) {
+      if (l.x + l.radius < left || l.x - l.radius > right || l.y + l.radius < top || l.y - l.radius > bottom) continue;
+      const strength = lightFlicker(l, time);
+      if (strength <= 0.01) continue;
+      if (l.kind === 'headlight') {
+        // beam pool on the ground
+        ctx.save();
+        ctx.translate(l.x, l.y);
+        ctx.rotate(l.dir ?? 0);
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, l.radius * 1.12, -0.4, 0.4); ctx.closePath(); ctx.clip();
+        const beam = (0.12 + wet * 0.16) * strength * l.intensity;
+        const bg2 = ctx.createRadialGradient(0, 0, 4, 0, 0, l.radius * 1.12);
+        bg2.addColorStop(0, rgba(l.color, beam));
+        bg2.addColorStop(0.42, rgba(l.color, beam * 0.5));
+        bg2.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = bg2;
+        ctx.fillRect(0, -l.radius * 1.2, l.radius * 1.3, l.radius * 2.4);
+        ctx.restore();
+        continue;
+      }
+      const rad = l.radius * (l.kind === 'flood' ? 1.15 : 0.95);
+      const g = ctx.createRadialGradient(l.x, l.y, 0, l.x, l.y, rad);
+      g.addColorStop(0, rgba(l.color, 0.16 * strength * l.intensity));
+      g.addColorStop(0.5, rgba(l.color, 0.06 * strength * l.intensity));
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(l.x - rad, l.y - rad, rad * 2, rad * 2);
+
+      // Wet asphalt mirrors the lamp as a long vertical pool of light.
+      if (wet > 0.16 && (l.kind === 'street' || l.kind === 'flood' || l.kind === 'neon')) {
+        const poolLen = l.kind === 'flood' ? 150 : 118;
+        const py = l.y + poolLen * 0.35;
+        ctx.save();
+        ctx.translate(l.x, py);
+        ctx.scale(l.kind === 'flood' ? 0.42 : 0.3, 1);
+        const pg = ctx.createRadialGradient(0, 0, 0, 0, 0, poolLen);
+        const pa = wet * strength * l.intensity * (quality === 'high' ? 0.2 : 0.14);
+        pg.addColorStop(0, rgba(l.color, pa));
+        pg.addColorStop(0.5, rgba(l.color, pa * 0.42));
+        pg.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = pg;
+        ctx.beginPath(); ctx.arc(0, 0, poolLen, 0, TAU); ctx.fill();
+        ctx.restore();
+      }
+    }
+    ctx.restore();
   }
-  ctx.restore();
 };
 
 export const weatherLabelForTime = (seconds: number) => formatTime(seconds);

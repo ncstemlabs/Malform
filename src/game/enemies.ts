@@ -576,10 +576,8 @@ const drawRunner = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   ctx.fillStyle = '#33202a';
   ctx.beginPath(); ctx.ellipse(26 + lunge * 0.4, 0, 3.4, 4.2, 0, 0, TAU); ctx.fill();
   ctx.fillStyle = '#ff6b6b';
-  ctx.save(); ctx.shadowColor = '#ff4d4d'; ctx.shadowBlur = 8;
   ctx.beginPath(); ctx.arc(22 + lunge * 0.4, -4, 2, 0, TAU); ctx.fill();
   ctx.beginPath(); ctx.arc(22 + lunge * 0.4, 4, 2, 0, TAU); ctx.fill();
-  ctx.restore();
   // spine ridge
   ctx.strokeStyle = '#8d8fa3'; ctx.lineWidth = 2.5;
   ctx.beginPath(); ctx.moveTo(-8, -4); ctx.lineTo(-13, 0); ctx.lineTo(-8, 4); ctx.stroke();
@@ -605,13 +603,11 @@ const drawSpitter = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   const sacs: [number, number, number][] = [[-10, -11, 7.5], [-13, 8, 8.5], [-3, 14, 6], [4, -13, 5.5]];
   for (const [sx, sy, sr] of sacs) {
     const pulse = 0.7 + 0.3 * Math.sin(e.anim * 3 + sx);
-    ctx.save(); ctx.shadowColor = '#ff6ee0'; ctx.shadowBlur = 9 + wind * 12;
     ctx.fillStyle = rgba(mixHex('#ff6ee0', '#d6ff75', wind * 0.5), 0.82);
     ctx.beginPath(); ctx.arc(sx, sy, sr * (0.9 + wind * 0.25), 0, TAU); ctx.fill();
     ctx.strokeStyle = 'rgba(255,220,255,0.4)'; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.fillStyle = `rgba(255,255,255,${0.25 + pulse * 0.2})`;
     ctx.beginPath(); ctx.arc(sx - sr * 0.25, sy - sr * 0.25, sr * 0.25, 0, TAU); ctx.fill();
-    ctx.restore();
   }
   ctx.restore();
   // arms hanging
@@ -672,11 +668,9 @@ const drawBrute = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   ctx.beginPath(); ctx.moveTo(10, -17); ctx.lineTo(25, -9); ctx.lineTo(25, 9); ctx.lineTo(10, 17); ctx.lineTo(4, 0); ctx.closePath(); ctx.fill();
   ctx.strokeStyle = '#667886'; ctx.lineWidth = 2; ctx.stroke();
   // glowing cracks
-  ctx.save(); ctx.shadowColor = '#ff9447'; ctx.shadowBlur = 10;
   ctx.strokeStyle = '#ffb066'; ctx.lineWidth = 2.5;
   ctx.beginPath(); ctx.moveTo(-4, -12); ctx.lineTo(2, -4); ctx.lineTo(-2, 3); ctx.lineTo(5, 11); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(-16, 6); ctx.lineTo(-9, 1); ctx.stroke();
-  ctx.restore();
   // head / helmet
   ctx.fillStyle = '#4e6d64';
   ctx.beginPath(); ctx.ellipse(20, 0, 11, 11, 0, 0, TAU); ctx.fill();
@@ -711,12 +705,13 @@ const drawScreamer = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   ctx.beginPath(); ctx.moveTo(2, 8); ctx.lineTo(9, 20); ctx.lineTo(18, 12); ctx.stroke();
   ctx.lineCap = 'butt';
   // oversized head
-  ctx.save();
-  ctx.shadowColor = wind > 0 ? '#c77bff' : 'transparent'; ctx.shadowBlur = 18 * wind;
+  if (wind > 0) {
+    ctx.fillStyle = `rgba(199,123,255,${0.16 + wind * 0.2})`;
+    ctx.beginPath(); ctx.arc(12, 0, 22 + wind * 8, 0, TAU); ctx.fill();
+  }
   ctx.fillStyle = '#c3c0e8';
   ctx.beginPath(); ctx.ellipse(12, 0, 14, 13, 0, 0, TAU); ctx.fill();
   ctx.strokeStyle = '#3b3960'; ctx.lineWidth = 2.2; ctx.stroke();
-  ctx.restore();
   // gaping scream mouth
   const open = 5.5 + wind * 6;
   ctx.fillStyle = '#1a1126';
@@ -772,10 +767,10 @@ const drawElite = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   ctx.beginPath(); ctx.moveTo(-12, -11); ctx.lineTo(5, -14); ctx.lineTo(15, -6); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(-12, 11); ctx.lineTo(5, 14); ctx.lineTo(15, 6); ctx.stroke();
   // chest core
-  ctx.save(); ctx.shadowColor = aura; ctx.shadowBlur = 14 + Math.sin(t * 5) * 5;
+  ctx.fillStyle = rgba(aura, 0.22 + 0.08 * Math.sin(t * 5));
+  ctx.beginPath(); ctx.arc(7, 0, 11, 0, TAU); ctx.fill();
   ctx.fillStyle = mixHex(aura, '#ffffff', 0.3);
   ctx.beginPath(); ctx.arc(7, 0, 5.2, 0, TAU); ctx.fill();
-  ctx.restore();
   // arms and weapon-ish claws
   ctx.strokeStyle = '#313d4b'; ctx.lineWidth = 8; ctx.lineCap = 'round';
   const sw = Math.sin(e.anim * 5 + e.id) * 3;
@@ -788,10 +783,8 @@ const drawElite = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   ctx.fillStyle = '#2c3845';
   ctx.beginPath(); ctx.ellipse(14, 0, 11, 10.5, 0, 0, TAU); ctx.fill();
   ctx.strokeStyle = '#0e141b'; ctx.lineWidth = 2.5; ctx.stroke();
-  ctx.save(); ctx.shadowColor = aura; ctx.shadowBlur = 12;
   ctx.fillStyle = aura;
   ctx.fillRect(20, -6.5, 5, 4); ctx.fillRect(20, 2.5, 5, 4);
-  ctx.restore();
   // blinker glow mark
   if (v === 'blinker') {
     ctx.strokeStyle = 'rgba(255,200,120,0.55)'; ctx.lineWidth = 2;
@@ -832,10 +825,8 @@ const drawEgg = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   ctx.beginPath(); ctx.moveTo(8, -15); ctx.quadraticCurveTo(12, 0, 5, 10); ctx.stroke();
   // pustules
   for (const [px, py, pr] of [[-10, -8, 4], [8, 8, 5], [-4, 13, 3.2]] as [number, number, number][]) {
-    ctx.save(); ctx.shadowColor = '#ff6ec7'; ctx.shadowBlur = 10;
     ctx.fillStyle = 'rgba(255,125,214,0.85)';
     ctx.beginPath(); ctx.arc(px, py, pr, 0, TAU); ctx.fill();
-    ctx.restore();
   }
   ctx.restore();
   // hatch countdown ring
@@ -888,9 +879,13 @@ export const drawEnemies = (ctx: CanvasRenderingContext2D, game: Game, time: num
     const spawnAlpha = e.spawnGrace > 0 ? 1 - e.spawnGrace / 0.4 : 1;
     ctx.globalAlpha = alpha * (0.35 + 0.65 * spawnAlpha);
 
-    // shadow
+    // dynamic shadow: cast directly away from the survivor's light so contact shadows shift as enemies circle the player
+    const ldx = e.x - game.player.x;
+    const ldy = e.y - game.player.y;
+    const ld = Math.hypot(ldx, ldy) || 1;
+    const so = Math.min(e.radius * 1.05, 4 + ld * 0.035);
     ctx.fillStyle = 'rgba(0,0,0,0.42)';
-    ctx.beginPath(); ctx.ellipse(5, 8, e.radius * 1.25, e.radius * 0.85, 0.1, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse((ldx / ld) * so, (ldy / ld) * so + 2, e.radius * 1.26, e.radius * 0.84, Math.atan2(ldy, ldx), 0, TAU); ctx.fill();
 
     // brute slam telegraph ring under it
     if (e.kind === 'brute' && e.slamWindup > 0) {

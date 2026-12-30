@@ -3,6 +3,26 @@ import type { Enemy, Pickup, PickupKind } from './entities';
 import type { Game } from './Game';
 import { CHARM_POINTS } from './run';
 
+// Cached glow / body gradients: creating fresh gradients for hundreds of pickups each frame is expensive.
+const gradCache: WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>> = new WeakMap();
+const cachedGradient = (ctx: CanvasRenderingContext2D, key: string, make: () => CanvasGradient) => {
+  let m = gradCache.get(ctx);
+  if (!m) { m = new Map(); gradCache.set(ctx, m); }
+  let g = m.get(key);
+  if (!g) { g = make(); m.set(key, g); }
+  return g;
+};
+const drawGlow = (ctx: CanvasRenderingContext2D, key: string, x: number, y: number, radius: number, make: () => CanvasGradient, alpha = 1) => {
+  const g = cachedGradient(ctx, key, make);
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  if (alpha !== 1) ctx.globalAlpha *= alpha;
+  ctx.translate(x, y);
+  ctx.fillStyle = g;
+  ctx.fillRect(-radius, -radius, radius * 2, radius * 2);
+  ctx.restore();
+};
+
 /**
  * Drop balance table. Tune these values freely:
  * - ammoChance / healthChance are per enemy kind (0..1)
@@ -253,15 +273,13 @@ const drawCharm = (ctx: CanvasRenderingContext2D, pk: Pickup, x: number, y: numb
   const size = pk.kind === 'charm_green' ? 9 : pk.kind === 'charm_red' ? 11.5 : 13.5;
   const bob = Math.sin(time * 3 + pk.seed) * 3;
   // glow
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  const g = ctx.createRadialGradient(x, y, 0, x, y, size * 3.4);
-  g.addColorStop(0, rgba(col, 0.38));
-  g.addColorStop(0.5, rgba(col, 0.12));
-  g.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(x - size * 3.4, y - size * 3.4, size * 6.8, size * 6.8);
-  ctx.restore();
+  drawGlow(ctx, `charm-${pk.kind}-${size}`, x, y, size * 3.4, () => {
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 3.4);
+    g.addColorStop(0, rgba(col, 0.38));
+    g.addColorStop(0.5, rgba(col, 0.12));
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    return g;
+  });
   // shadow
   ctx.fillStyle = 'rgba(0,0,0,0.4)';
   ctx.beginPath(); ctx.ellipse(x + 2, y + size * 0.7, size * 0.85, size * 0.32, 0, 0, TAU); ctx.fill();
@@ -270,8 +288,11 @@ const drawCharm = (ctx: CanvasRenderingContext2D, pk: Pickup, x: number, y: numb
   ctx.rotate(Math.sin(time * 1.8 + pk.seed) * 0.22);
   // faceted crystal
   const pts: [number, number][] = [[0, -size * 1.35], [size * 0.82, -size * 0.3], [size * 0.5, size * 0.95], [0, size * 1.3], [-size * 0.5, size * 0.95], [-size * 0.82, -size * 0.3]];
-  const grad = ctx.createLinearGradient(-size, -size, size, size);
-  grad.addColorStop(0, light); grad.addColorStop(0.45, col); grad.addColorStop(1, dark);
+  const grad = cachedGradient(ctx, `charm-body-${pk.kind}`, () => {
+    const g = ctx.createLinearGradient(-size, -size, size, size);
+    g.addColorStop(0, light); g.addColorStop(0.45, col); g.addColorStop(1, dark);
+    return g;
+  });
   ctx.fillStyle = grad;
   ctx.beginPath(); pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py))); ctx.closePath(); ctx.fill();
   ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 1.2; ctx.stroke();
@@ -304,10 +325,11 @@ const drawPickup = (ctx: CanvasRenderingContext2D, pk: Pickup, time: number) => 
     ctx.translate(x, y + bob);
     ctx.globalCompositeOperation = 'source-over';
     ctx.scale(0.35 + flip * 0.65, 1);
-    ctx.shadowColor = '#ffd76a'; ctx.shadowBlur = 8;
-    const g = ctx.createRadialGradient(-3, -3, 1, 0, 0, 10);
-    g.addColorStop(0, '#fff2b8'); g.addColorStop(0.55, '#ffd15a'); g.addColorStop(1, '#a56b17');
-    ctx.fillStyle = g;
+    ctx.fillStyle = cachedGradient(ctx, 'coin-body', () => {
+      const g = ctx.createRadialGradient(-3, -3, 1, 0, 0, 10);
+      g.addColorStop(0, '#fff2b8'); g.addColorStop(0.55, '#ffd15a'); g.addColorStop(1, '#a56b17');
+      return g;
+    });
     ctx.beginPath(); ctx.arc(0, 0, 9.2, 0, TAU); ctx.fill();
     ctx.strokeStyle = '#6f470e'; ctx.lineWidth = 1.6; ctx.stroke();
     ctx.strokeStyle = 'rgba(255,245,200,0.75)'; ctx.lineWidth = 1.2;
@@ -320,12 +342,11 @@ const drawPickup = (ctx: CanvasRenderingContext2D, pk: Pickup, time: number) => 
     drawCharm(ctx, pk, x, y, time);
   } else if (pk.kind === 'ammo') {
     const bob = Math.sin(time * 2.6 + pk.seed) * 1.2;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const gl = ctx.createRadialGradient(x, y, 0, x, y, 38);
-    gl.addColorStop(0, 'rgba(255,205,120,0.26)'); gl.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = gl; ctx.fillRect(x - 38, y - 38, 76, 76);
-    ctx.restore();
+    drawGlow(ctx, 'ammo-glow', x, y, 38, () => {
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 38);
+      g.addColorStop(0, 'rgba(255,205,120,0.26)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      return g;
+    });
     ctx.fillStyle = 'rgba(0,0,0,0.4)';
     ctx.beginPath(); ctx.ellipse(x + 3, y + 13, 17, 6, 0, 0, TAU); ctx.fill();
     ctx.save();
@@ -352,12 +373,11 @@ const drawPickup = (ctx: CanvasRenderingContext2D, pk: Pickup, time: number) => 
     // Medkit
     const pulse = 0.5 + 0.5 * Math.sin(time * 4 + pk.seed);
     const bob = Math.sin(time * 2.4 + pk.seed) * 1.4;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const gl = ctx.createRadialGradient(x, y, 0, x, y, 40);
-    gl.addColorStop(0, `rgba(110,240,170,${0.2 + pulse * 0.12})`); gl.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = gl; ctx.fillRect(x - 40, y - 40, 80, 80);
-    ctx.restore();
+    drawGlow(ctx, 'med-glow', x, y, 40, () => {
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 40);
+      g.addColorStop(0, 'rgba(110,240,170,0.26)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      return g;
+    }, 0.7 + pulse * 0.35);
     ctx.fillStyle = 'rgba(0,0,0,0.4)';
     ctx.beginPath(); ctx.ellipse(x + 3, y + 14, 17, 6, 0, 0, TAU); ctx.fill();
     ctx.save();

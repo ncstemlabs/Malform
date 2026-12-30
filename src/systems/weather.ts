@@ -1,4 +1,5 @@
 import type { WeatherKind } from '../core/types';
+import type { GraphicsQuality } from '../core/storage';
 import { clamp, lerp, rand } from '../core/utils';
 
 export interface WeatherParams {
@@ -179,8 +180,10 @@ export class WeatherSystem {
     return 0.62 + this.params.cloud * 0.08 + this.params.fog * 0.1 + this.params.rain * 0.04 - this.lightningFlash * 0.25;
   }
 
-  renderOverlay(ctx: CanvasRenderingContext2D, w: number, h: number, dt: number, time: number, camX = 0, camY = 0) {
+  renderOverlay(ctx: CanvasRenderingContext2D, w: number, h: number, dt: number, time: number, camX = 0, camY = 0, quality: GraphicsQuality = 'high') {
     const p = this.params;
+    const density = quality === 'low' ? 0.42 : quality === 'medium' ? 0.72 : 1;
+    const fogBanks = quality === 'low' ? 2 : quality === 'medium' ? 4 : 6;
     // Low clouds / tint
     if (p.cloud > 0.02) {
       ctx.fillStyle = `rgba(24,38,52,${p.cloud * 0.14})`;
@@ -188,7 +191,7 @@ export class WeatherSystem {
     }
     // Rain streaks
     if (p.rain > 0.03) {
-      const target = Math.floor(60 + p.rain * 260);
+      const target = Math.floor((60 + p.rain * 260) * density);
       while (this.drops.length < target) {
         this.drops.push({ x: rand(-100, w + 100), y: rand(-h, h), len: rand(12, 26), speed: rand(950, 1500), alpha: rand(0.12, 0.36) });
       }
@@ -196,38 +199,48 @@ export class WeatherSystem {
       const windX = -p.wind * 240;
       ctx.save();
       ctx.lineCap = 'round';
-      for (const d of this.drops) {
+      ctx.lineWidth = 1.1;
+      // Batch streaks into three alpha lanes (3 strokes per frame instead of one per drop).
+      const lanes = [new Path2D(), new Path2D(), new Path2D()];
+      for (let i = 0; i < this.drops.length; i++) {
+        const d = this.drops[i];
         d.y += (d.speed + p.rain * 300) * dt;
         d.x += windX * dt;
         if (d.y > h + 30) { d.y = rand(-80, -10); d.x = rand(-40, w + 160); }
         if (d.x < -60) d.x += w + 120;
         if (d.x > w + 60) d.x -= w + 120;
-        ctx.strokeStyle = `rgba(185,215,240,${d.alpha * (0.45 + p.rain * 0.55)})`;
-        ctx.lineWidth = 1.1;
-        ctx.beginPath();
-        ctx.moveTo(d.x, d.y);
-        ctx.lineTo(d.x + (windX / 1100) * d.len, d.y + d.len);
-        ctx.stroke();
+        const path = lanes[i % 3];
+        path.moveTo(d.x, d.y);
+        path.lineTo(d.x + (windX / 1100) * d.len, d.y + d.len);
+      }
+      for (let lane = 0; lane < 3; lane++) {
+        ctx.strokeStyle = `rgba(185,215,240,${(0.17 + lane * 0.09) * (0.45 + p.rain * 0.55)})`;
+        ctx.stroke(lanes[lane]);
       }
       ctx.restore();
 
-      // small splashes in screen space
-      this.splashTimer -= dt;
-      if (this.splashTimer <= 0) {
-        this.splashTimer = 0.035 / Math.max(0.3, p.rain);
-        this.splashes.push({ x: ((camX * 0.37 + time * 53) % w + w) % w * 0.97 + w * 0.015 + rand(-20, 20), y: ((camY * 0.29 + time * 31) % h + h) % h * 0.94 + h * 0.03 + rand(-20, 20), r: rand(2, 5), life: 0, max: rand(0.25, 0.45) });
-        if (this.splashes.length > 60) this.splashes.shift();
-      }
-      for (const s of this.splashes) {
-        s.life += dt;
-        const t = s.life / s.max;
-        ctx.strokeStyle = `rgba(200,225,245,${(1 - t) * 0.28 * p.rain})`;
+      // small splashes in screen space (sparser on lower presets)
+      if (quality !== 'low') {
+        this.splashTimer -= dt;
+        if (this.splashTimer <= 0) {
+          this.splashTimer = 0.04 / Math.max(0.3, p.rain * density);
+          this.splashes.push({ x: ((camX * 0.37 + time * 53) % w + w) % w * 0.97 + w * 0.015 + rand(-20, 20), y: ((camY * 0.29 + time * 31) % h + h) % h * 0.94 + h * 0.03 + rand(-20, 20), r: rand(2, 5), life: 0, max: rand(0.25, 0.45) });
+          if (this.splashes.length > 60) this.splashes.shift();
+        }
+        ctx.strokeStyle = `rgba(200,225,245,${0.22 * p.rain})`;
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.ellipse(s.x, s.y, s.r * (0.6 + t * 1.8), s.r * (0.3 + t * 0.8), 0, 0, Math.PI * 2);
+        for (const s of this.splashes) {
+          s.life += dt;
+          const t = s.life / s.max;
+          ctx.moveTo(s.x + s.r * (0.6 + t * 1.8), s.y);
+          ctx.ellipse(s.x, s.y, s.r * (0.6 + t * 1.8), s.r * (0.3 + t * 0.8), 0, 0, Math.PI * 2);
+        }
         ctx.stroke();
+        this.splashes = this.splashes.filter((s) => s.life < s.max);
+      } else {
+        this.splashes.length = 0;
       }
-      this.splashes = this.splashes.filter((s) => s.life < s.max);
     } else {
       this.drops.length = 0;
     }
@@ -245,7 +258,7 @@ export class WeatherSystem {
       g.addColorStop(1, `rgba(120,144,152,${0.58 * p.fog})`);
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, w, h);
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < fogBanks; i++) {
         const bx = ((i * 317 + time * (9 + i * 2.2) - camX * 0.15) % (w + 500) + (w + 500)) % (w + 500) - 250;
         const by = h * (0.16 + ((i * 0.173) % 0.7)) + Math.sin(time * 0.17 + i) * 22;
         const rad = 230 + (i % 3) * 90;
