@@ -286,6 +286,12 @@ export class AudioSystem {
       case 'thunder':
         this.noise(1.8, 0.42, 'lowpass', 420, 45, 0, 0.5); this.tone('sine', 62, 28, 1.4, 0.25, 0.05);
         break;
+      case 'weather_alert':
+        if (this.gate('weather', 0.4)) {
+          this.tone('sine', 520, 620, 0.16, 0.09); this.tone('triangle', 780, 780, 0.22, 0.06, 0.12);
+          this.noise(0.5, 0.06, 'lowpass', 700, 180, 0.04);
+        }
+        break;
       case 'boss_roar':
         this.tone('sawtooth', 95, 42, 0.9, 0.35); this.tone('square', 62, 34, 1.1, 0.2, 0.15); this.noise(0.8, 0.2, 'lowpass', 380, 100, 0.1);
         break;

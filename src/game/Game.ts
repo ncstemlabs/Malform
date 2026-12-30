@@ -1,7 +1,7 @@
 import { clamp, dist, formatTime, pickWeighted, rand, randInt, TAU } from '../core/utils';
-import { baseHeadshotChance, clearProfile, createDefaultProfile, loadProfile, saveProfile, trainingCost } from '../core/storage';
+import { baseHeadshotChance, clearProfile, createDefaultProfile, hasStoredProfile, loadProfile, saveProfile, trainingCost } from '../core/storage';
 import type { GraphicsQuality, Profile } from '../core/storage';
-import type { BossId, EnemyKind, GameState, SlotKey } from '../core/types';
+import type { BossId, EnemyKind, GameState, SlotKey, WeatherKind } from '../core/types';
 import { WEAPONS, buildGunRuntime, buildMeleeRuntime, buildUtilityRuntime, createBaseStats } from '../data/weapons';
 import type { CombatStats, GunRuntime } from '../data/weapons';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
@@ -13,6 +13,7 @@ import { createWorldCanvas, drawWorldBase } from '../world/renderer';
 import { renderLighting, type DynamicLight } from '../world/lighting';
 import { AudioSystem } from '../systems/audio';
 import { InputSystem } from '../systems/input';
+import { TouchControls } from '../systems/touch';
 import { WeatherSystem } from '../systems/weather';
 import { DifficultySystem, bossEntryAt } from '../systems/difficulty';
 import { FlowField } from '../systems/pathfinding';
@@ -69,10 +70,11 @@ export class Game {
   difficulty = new DifficultySystem();
   audio = new AudioSystem();
   input = new InputSystem();
+  touch!: TouchControls;
   ui!: UI;
   profile: Profile;
 
-  state: GameState = 'menu';
+  state: GameState = 'title';
   settingsReturn: GameState = 'menu';
   shopReturn: ShopReturn = 'menu';
   run: RunState | null = null;
@@ -127,6 +129,8 @@ export class Game {
   private dirty = false;
   private saveTimer = 0;
   private messageCooldown = 0;
+  streak = 0;
+  streakTimer = 0;
 
   constructor(profile?: Profile) {
     this.profile = profile ?? loadProfile();
@@ -148,6 +152,14 @@ export class Game {
       this.applyAudioSettings();
     };
     this.ui = new UI(this);
+    this.touch = new TouchControls(this);
+    this.touch.init();
+    // A fresh profile on a touch screen starts on the balanced preset for smooth frame rates.
+    // Apply it before the first resize so the canvas gets the matching pixel-ratio cap.
+    if (!hasStoredProfile() && this.touch.isTouchDevice && this.profile.settings.graphics === 'high') {
+      this.profile.settings.graphics = 'medium';
+      this.saveNow();
+    }
     window.addEventListener('resize', () => this.resize());
     this.resize();
     document.addEventListener('visibilitychange', () => {
@@ -155,12 +167,9 @@ export class Game {
     });
     this.applyAudioSettings();
     this.ui.applySettings();
+    this.touch.syncMode();
     document.documentElement.dataset.graphics = this.profile.settings.graphics;
-    if (!this.profile.tutorialComplete) {
-      this.startTutorial();
-    } else {
-      this.enterMenu();
-    }
+    this.enterTitle();
     this.lastTs = performance.now();
     requestAnimationFrame((ts) => this.loop(ts));
   }
@@ -188,13 +197,17 @@ export class Game {
   resize() {
     this.screenW = window.innerWidth;
     this.screenH = window.innerHeight;
-    const cap = this.profile.settings.graphics === 'low' ? 1 : this.profile.settings.graphics === 'medium' ? 1.5 : 2;
+    const touchOn = document.documentElement.dataset.touch === 'true';
+    const q = this.profile.settings.graphics;
+    // Touch screens render more pixels per CSS pixel, so the cap is lower there.
+    const cap = q === 'low' ? 1 : q === 'medium' ? (touchOn ? 1.25 : 1.5) : touchOn ? 1.5 : 2;
     this.dpr = Math.min(window.devicePixelRatio || 1, cap);
     this.canvas.width = Math.round(this.screenW * this.dpr);
     this.canvas.height = Math.round(this.screenH * this.dpr);
     this.cam.zoom = clamp(Math.min(this.screenW / 1280, this.screenH / 800), 0.72, 1.38);
     this.cam.viewW = this.screenW / this.cam.zoom;
     this.cam.viewH = this.screenH / this.cam.zoom;
+    this.touch?.layout();
   }
 
   nextId() {
@@ -335,10 +348,29 @@ export class Game {
     this.currentCards = [];
     this.summary = null;
     this.runFinalized = false;
+    this.streak = 0;
+    this.streakTimer = 0;
     this.weather.reset();
     this.difficulty.reset();
+    this.ui.hideWeatherAlert();
     this.dirty = true;
     this.saveTimer = 1.5;
+  }
+
+  /** Drop transient input from the keyboard, mouse and any held touch controls. */
+  private resetInput() {
+    this.input.clearTransient();
+    this.touch?.reset();
+  }
+
+  /** Touch aim starts right of the survivor so utilities have a sane default direction. */
+  private primeTouchInput() {
+    if (document.documentElement.dataset.touch === 'true') {
+      this.input.mouseX = this.screenW * 0.62;
+      this.input.mouseY = this.screenH * 0.42;
+      this.input.mouseDown = false;
+    }
+    this.touch?.layout();
   }
 
   startRun() {
@@ -349,7 +381,8 @@ export class Game {
     this.state = 'playing';
     this.audio.unlock();
     this.audio.setAmbience(this.profile.settings.ambienceVolume, 0, 0);
-    this.input.clearTransient();
+    this.resetInput();
+    this.primeTouchInput();
     this.ui.hideTutorial();
     this.ui.hideOverlay();
     this.ui.showHud(true);
@@ -370,7 +403,8 @@ export class Game {
     this.tutorial = createTutorialState();
     this.state = 'playing';
     this.audio.unlock();
-    this.input.clearTransient();
+    this.resetInput();
+    this.primeTouchInput();
     this.ui.hideOverlay();
     this.ui.showHud(true);
     this.ui.updateHud(this);
@@ -392,14 +426,34 @@ export class Game {
       this.saveNow();
     }
     this.state = 'tutorialComplete';
-    this.input.clearTransient();
+    this.resetInput();
     this.ui.hideTutorial();
     this.audio.play('victory');
     this.ui.showTutorialComplete();
   }
 
+  enterTitle() {
+    this.resetInput();
+    this.touch?.reset();
+    this.run = null;
+    this.tutorial = null;
+    this.state = 'title';
+    this.ui.hideHud();
+    this.ui.hideTutorial();
+    this.audio.setAmbience(this.profile.settings.ambienceVolume, 0.8, 0.1);
+    this.ui.showTitle();
+  }
+
+  confirmTitle() {
+    if (this.state !== 'title') return;
+    this.audio.unlock();
+    this.audio.play('click');
+    this.enterMenu();
+  }
+
   enterMenu() {
-    this.input.clearTransient();
+    this.resetInput();
+    this.touch?.reset();
     this.run = null;
     this.tutorial = null;
     this.state = 'menu';
@@ -410,7 +464,7 @@ export class Game {
   }
 
   showScreen(screen: 'menu' | 'loadout' | 'shop' | 'stats' | 'settings') {
-    this.input.clearTransient();
+    this.resetInput();
     if (screen === 'menu') { this.enterMenu(); return; }
     if (screen === 'shop') {
       this.state = 'shop';
@@ -432,17 +486,17 @@ export class Game {
   openSettings(returnState: GameState = 'menu') {
     this.settingsReturn = returnState;
     this.state = 'settings';
-    this.input.clearTransient();
+    this.resetInput();
     this.ui.showSettings();
   }
 
   closeSettings() {
-    this.input.clearTransient();
+    this.resetInput();
     if (this.settingsReturn === 'paused') {
       this.state = 'paused';
       this.ui.showPause();
-    } else if (this.settingsReturn === 'menu') {
-      this.enterMenu();
+    } else if (this.settingsReturn === 'title') {
+      this.enterTitle();
     } else {
       this.enterMenu();
     }
@@ -451,14 +505,14 @@ export class Game {
   pauseGame() {
     if (this.state !== 'playing' || !this.run) return;
     this.state = 'paused';
-    this.input.clearTransient();
+    this.resetInput();
     this.ui.showPause();
   }
 
   resumeGame() {
     if (this.state !== 'paused') return;
     this.state = 'playing';
-    this.input.clearTransient();
+    this.resetInput();
     this.ui.hideOverlay();
   }
 
@@ -467,7 +521,7 @@ export class Game {
     if (!this.run) return;
     this.state = 'shop';
     this.shopReturn = 'run';
-    this.input.clearTransient();
+    this.resetInput();
     this.ui.showShop(true);
   }
 
@@ -475,13 +529,13 @@ export class Game {
     if (this.state !== 'dead') return;
     this.state = 'shop';
     this.shopReturn = 'dead';
-    this.input.clearTransient();
+    this.resetInput();
     this.ui.showShop(false);
   }
 
   closeShop() {
     if (this.state !== 'shop') return;
-    this.input.clearTransient();
+    this.resetInput();
     this.saveNow();
     if (this.shopReturn === 'menu') {
       this.enterMenu();
@@ -524,10 +578,12 @@ export class Game {
     const s = this.profile.settings;
     (s as unknown as Record<string, number | boolean | string>)[key] = value;
     this.applyAudioSettings();
-    if (key === 'graphics') {
-      document.documentElement.dataset.graphics = String(value);
-      this.resize();
+    if (key === 'graphics') document.documentElement.dataset.graphics = String(value);
+    if (key === 'touchControls') {
+      this.touch?.syncMode();
+      if (this.touch?.enabled && this.state === 'playing') this.primeTouchInput();
     }
+    if (key === 'graphics') this.resize();
     this.saveNow();
     this.ui.applySettings();
   }
@@ -665,7 +721,7 @@ export class Game {
   private openUpgradeSelection() {
     if (!this.run) return;
     this.state = 'upgrade';
-    this.input.clearTransient();
+    this.resetInput();
     this.currentCards = this.rollCards();
     this.audio.play('upgrade_ready');
     this.ui.showUpgrade(this.currentCards, this.run.modifiers.secondChances, this.run.modifiers.scanner);
@@ -683,7 +739,7 @@ export class Game {
     this.spawnBurst(this.player.x, this.player.y, 14, '#ffe38a', 160, 0.6, 'spark');
     if (run.mode === 'tutorial' && this.tutorial && this.tutorial.step === 4) {
       this.state = 'playing';
-      this.input.clearTransient();
+      this.resetInput();
       this.ui.hideOverlay();
       onTutorialUpgradeSelected(this);
       return;
@@ -691,12 +747,12 @@ export class Game {
     if (run.pendingUpgrades > 0) {
       this.currentCards = this.rollCards();
       this.audio.play('upgrade_ready');
-      this.input.clearTransient();
+      this.resetInput();
       this.ui.showUpgrade(this.currentCards, run.modifiers.secondChances, run.modifiers.scanner);
       return;
     }
     this.state = 'playing';
-    this.input.clearTransient();
+    this.resetInput();
     this.ui.hideOverlay();
     this.ui.toast(`Installed: ${card.name} — ${card.effect}`, 'good', card.icon);
   }
@@ -760,7 +816,7 @@ export class Game {
     this.audio.play('death');
     this.finalizeRun(true);
     this.state = 'dead';
-    this.input.clearTransient();
+    this.resetInput();
     this.ui.hideTutorial();
     this.audio.setAmbience(this.profile.settings.ambienceVolume, 0.15, 0.3);
     this.ui.showDeath(this.summary!, this.profile);
@@ -770,10 +826,63 @@ export class Game {
 
   onEnemyKilled(e: Enemy, headshot: boolean) {
     void headshot;
-    if (this.run?.mode === 'tutorial' && this.tutorial) {
+    const run = this.run;
+    if (!run) return;
+    if (run.mode === 'tutorial') {
       // Tutorial kills are evaluated by checking remaining spawned enemies.
       this.spawnBurst(e.x, e.y, 4, '#ffe38a', 100, 0.3, 'spark');
+      return;
     }
+    // Kill streak: chained kills pay bonus coins every 5 in a row.
+    this.streak++;
+    this.streakTimer = 3.2;
+    if (this.streak % 5 === 0) {
+      const bonus = this.streak;
+      this.profile.coins += bonus;
+      run.coinsEarned += bonus;
+      this.addFloat(this.player.x, this.player.y - 68, `KILL STREAK ×${this.streak}   +${bonus} COINS`, '#ffd76a', 18, true);
+      this.spawnShockwave(this.player.x, this.player.y, 22, 130, 0.5, '#ffd76a', 3);
+      this.spawnBurst(this.player.x, this.player.y, 12, '#ffd76a', 180, 0.5, 'spark');
+      this.audio.play('coin');
+      this.markDirty();
+    }
+  }
+
+  private onWeatherEvent(kind: WeatherKind) {
+    // The training simulation stays quiet; weather events start once the real run begins.
+    if (this.run?.mode === 'tutorial') return;
+    this.ui.showWeatherAlert(kind);
+    if (this.state === 'playing') this.audio.play('weather_alert');
+  }
+
+  /** Thunderstorm strikes: lightning hits up to two infected near the survivor. */
+  private strikeLightning() {
+    const run = this.run;
+    const p = this.player;
+    if (!run || run.mode !== 'normal') return;
+    const near = this.enemies
+      .filter((e) => !e.dead && !e.boss?.invulnerable && dist(p.x, p.y, e.x, e.y) < 660)
+      .sort((a, b) => dist(p.x, p.y, a.x, a.y) - dist(p.x, p.y, b.x, b.y))
+      .slice(0, 6);
+    if (!near.length) return;
+    const picks: Enemy[] = [];
+    while (picks.length < 2 && near.length) {
+      picks.push(near.splice(randInt(0, near.length - 1), 1)[0]);
+    }
+    for (const e of picks) {
+      const bossMul = e.boss ? 0.45 : 1;
+      const dmg = (e.kind === 'egg' ? 30 : 78 + run.elapsed * 0.06) * bossMul;
+      this.addArc(e.x + rand(-70, 70), e.y - 320, e.x, e.y, '#e6f4ff', 5, 0.3, 30);
+      this.addArc(e.x + rand(-90, 90), e.y - 280, e.x, e.y, '#9bd7ff', 2.5, 0.24, 38);
+      this.spawnShockwave(e.x, e.y, 10, 120, 0.42, '#cfeaff', 4);
+      this.spawnBurst(e.x, e.y, 16, '#d6efff', 280, 0.5, 'spark');
+      this.addFloat(e.x, e.y - e.radius - 30, 'LIGHTNING STRIKE', '#cfeaff', 15, true);
+      this.audio.play('shock', 0.8);
+      if (!e.dead) {
+        this.damageEnemy(e, dmg, { source: 'shock', knockback: 150, angle: rand(0, TAU), hitX: e.x, hitY: e.y, weaponName: 'Lightning' });
+      }
+    }
+    this.addShake(3);
   }
 
   onTutorialPickup(kind: string) {
@@ -966,6 +1075,13 @@ export class Game {
     this.difficulty.update(dt, run.elapsed, pressure, bossActive);
     const struck = this.weather.update(dt);
     if (struck) this.audio.play('thunder');
+    const weatherEvent = this.weather.takeEvent();
+    if (weatherEvent) this.onWeatherEvent(weatherEvent);
+    if (struck && run.mode === 'normal') this.strikeLightning();
+    if (this.streakTimer > 0) {
+      this.streakTimer -= dt;
+      if (this.streakTimer <= 0) this.streak = 0;
+    }
     this.audio.setAmbience(this.profile.settings.ambienceVolume, this.weather.params.rain, this.weather.params.fog);
 
     updatePlayer(this, dt);
@@ -1008,6 +1124,9 @@ export class Game {
   private handleGlobalKeys() {
     const inp = this.input;
     switch (this.state) {
+      case 'title':
+        if (inp.consume('Enter') || inp.consume('NumpadEnter') || inp.consume('Space')) this.confirmTitle();
+        break;
       case 'playing':
         if (inp.consume('Escape') || inp.consume('KeyP')) this.pauseGame();
         else if (inp.consume('KeyB')) this.openShopInRun();

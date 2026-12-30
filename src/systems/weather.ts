@@ -11,12 +11,20 @@ export interface WeatherParams {
   wind: number;
 }
 
-export const WEATHER_DEFS: Record<WeatherKind, { label: string; blurb: string; params: WeatherParams }> = {
-  clear: { label: 'CLEAR', blurb: 'Quiet night', params: { rain: 0, wet: 0.12, fog: 0, cloud: 0.05, storm: 0, wind: 0.18 } },
-  overcast: { label: 'OVERCAST', blurb: 'Heavy clouds', params: { rain: 0.04, wet: 0.4, fog: 0.08, cloud: 0.68, storm: 0, wind: 0.34 } },
-  rain: { label: 'RAIN', blurb: 'Wet streets', params: { rain: 0.72, wet: 1, fog: 0.14, cloud: 0.82, storm: 0, wind: 0.55 } },
-  storm: { label: 'THUNDERSTORM', blurb: 'Lightning strikes', params: { rain: 1, wet: 1, fog: 0.18, cloud: 0.96, storm: 1, wind: 0.92 } },
-  fog: { label: 'FOG', blurb: 'Low visibility', params: { rain: 0.06, wet: 0.7, fog: 1, cloud: 0.62, storm: 0, wind: 0.1 } },
+export interface WeatherDef {
+  label: string;
+  blurb: string;
+  eventTag: string;
+  effect: string;
+  params: WeatherParams;
+}
+
+export const WEATHER_DEFS: Record<WeatherKind, WeatherDef> = {
+  clear: { label: 'CLEAR', blurb: 'Quiet night', eventTag: 'CALM', effect: 'The skies open up. Full visibility.', params: { rain: 0, wet: 0.12, fog: 0, cloud: 0.05, storm: 0, wind: 0.18 } },
+  overcast: { label: 'OVERCAST', blurb: 'Heavy clouds', eventTag: 'CLOUD COVER', effect: 'Heavy clouds roll in. Rain may follow.', params: { rain: 0.04, wet: 0.4, fog: 0.08, cloud: 0.68, storm: 0, wind: 0.34 } },
+  rain: { label: 'RAIN', blurb: 'Wet streets', eventTag: 'RAIN', effect: 'Wet streets and slick reflections. Storms can follow.', params: { rain: 0.72, wet: 1, fog: 0.14, cloud: 0.82, storm: 0, wind: 0.55 } },
+  storm: { label: 'THUNDERSTORM', blurb: 'Lightning strikes', eventTag: 'SEVERE', effect: 'Lightning strikes the infected near you.', params: { rain: 1, wet: 1, fog: 0.18, cloud: 0.96, storm: 1, wind: 0.92 } },
+  fog: { label: 'FOG', blurb: 'Low visibility', eventTag: 'LOW VISIBILITY', effect: 'Dense fog. Threats appear late.', params: { rain: 0.06, wet: 0.7, fog: 1, cloud: 0.62, storm: 0, wind: 0.1 } },
 };
 
 interface RainDrop {
@@ -48,6 +56,8 @@ export class WeatherSystem {
   lightningFlash = 0;
   lightningTimer = 4;
   lightningBolt: { pts: { x: number; y: number }[]; life: number } | null = null;
+  /** Set when the weather changes so the game can announce the event once. */
+  private event: WeatherKind | null = null;
   private drops: RainDrop[] = [];
   private splashes: Splash[] = [];
   private splashTimer = 0;
@@ -76,6 +86,7 @@ export class WeatherSystem {
     this.lightningTimer = 5;
     this.lightningBolt = null;
     this.transitions = 0;
+    this.event = null;
   }
 
   setImmediate(kind: WeatherKind) {
@@ -84,6 +95,14 @@ export class WeatherSystem {
     this.params = { ...WEATHER_DEFS[kind].params };
     this.wetness = this.params.wet;
     this.transition = 1;
+    this.event = null;
+  }
+
+  /** Returns the weather kind that just started, once per change. */
+  takeEvent(): WeatherKind | null {
+    const ev = this.event;
+    this.event = null;
+    return ev;
   }
 
   get label() {
@@ -121,6 +140,7 @@ export class WeatherSystem {
     this.transition = 0;
     this.phaseTimer = 0;
     this.phaseDuration = rand(38, 58);
+    this.event = kind;
   }
 
   /** Returns true when a lightning strike starts this frame (for thunder audio). */

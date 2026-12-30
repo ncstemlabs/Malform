@@ -34,21 +34,24 @@ export const createTutorialState = (): TutorialState => ({
   finished: false,
 });
 
-const TXT: { title: string; text: string; hint: string }[] = [
+const TXT: { title: string; text: string; hint: string; hintTouch?: string }[] = [
   {
     title: 'MOVE',
-    text: 'Use WASD or the arrow keys to move. Reach the glowing beacon.',
+    text: 'Use WASD, the arrow keys or the left stick to move. Reach the glowing beacon.',
     hint: 'W A S D  /  ARROWS',
+    hintTouch: 'LEFT STICK  =  MOVE',
   },
   {
     title: 'AUTO-FIRE',
-    text: 'Your weapon aims and shoots the nearest infected automatically. Hold LEFT CLICK to focus on the threat closest to your cursor.',
+    text: 'Your weapon aims and shoots the nearest infected automatically. Hold LEFT CLICK, or drag on the right side of the screen, to focus on the threat closest to you.',
     hint: 'NEAREST THREAT FIRST  ·  LMB = FOCUS FIRE',
+    hintTouch: 'DRAG RIGHT SIDE = AIM  ·  AUTO-FIRE',
   },
   {
     title: 'RELOAD',
-    text: 'When a magazine runs dry you must reload. Watch the ring around you, then press R to top up early.',
+    text: 'When a magazine runs dry you must reload. Watch the ring around you, then press R or tap RELOAD to top up early.',
     hint: 'R  =  RELOAD',
+    hintTouch: 'TAP THE RELOAD BUTTON',
   },
   {
     title: 'SUPPLIES',
@@ -62,8 +65,9 @@ const TXT: { title: string; text: string; hint: string }[] = [
   },
   {
     title: 'COINS & SHOP',
-    text: 'Coins buy weapons, ammo and upgrades in the Shop. Press B, then buy the Field Ammo Crate.',
+    text: 'Coins buy weapons, ammo and upgrades in the Shop. Press B or tap SHOP, then buy the Field Ammo Crate.',
     hint: 'B  =  SHOP  ·  BUY: FIELD AMMO CRATE (85)',
+    hintTouch: 'TAP SHOP  ·  BUY: FIELD AMMO CRATE (85)',
   },
   {
     title: 'DANGER LEVEL',
@@ -93,7 +97,7 @@ export const startTutorialStep = (game: Game, step: number) => {
   tut.beacon.active = false;
   const p = game.player;
   const info = TXT[tut.step];
-  game.ui.showTutorial({ step: tut.step, total: TUTORIAL_TOTAL, title: info.title, text: info.text, hint: info.hint });
+  game.ui.showTutorial({ step: tut.step, total: TUTORIAL_TOTAL, title: info.title, text: info.text, hint: info.hint, hintTouch: info.hintTouch });
 
   if (tut.step === 0) {
     const b = safePos(game, p.x + 220, p.y);

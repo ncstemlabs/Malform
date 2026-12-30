@@ -31,18 +31,25 @@ export const updatePlayer = (game: Game, dt: number) => {
   const run = game.run;
   if (!run || !p.alive) return;
   const input = game.input;
-  let ix = 0;
-  let iy = 0;
+  // Touch stick is analog; keyboard input is added on top and both are normalized.
+  let ix = input.moveX;
+  let iy = input.moveY;
   if (input.isDown('KeyA', 'ArrowLeft')) ix -= 1;
   if (input.isDown('KeyD', 'ArrowRight')) ix += 1;
   if (input.isDown('KeyW', 'ArrowUp')) iy -= 1;
   if (input.isDown('KeyS', 'ArrowDown')) iy += 1;
-  const len = Math.hypot(ix, iy);
-  if (len > 0) {
+  let len = Math.hypot(ix, iy);
+  if (len < 0.14) {
+    ix = 0;
+    iy = 0;
+    len = 0;
+  } else if (len > 1) {
     ix /= len;
     iy /= len;
+    len = 1;
   }
-  p.moving = len > 0;
+  const moving = len > 0;
+  p.moving = moving;
 
   const s = run.stats;
   const lowHealth = run.health / run.maxHealth < 0.35;

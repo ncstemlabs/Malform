@@ -3,6 +3,8 @@ import { WEAPONS, STARTER_WEAPONS } from '../data/weapons';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export const GRAPHICS_PRESETS: GraphicsQuality[] = ['low', 'medium', 'high'];
+export type TouchMode = 'auto' | 'on' | 'off';
+export const TOUCH_MODES: TouchMode[] = ['auto', 'on', 'off'];
 
 export interface Settings {
   masterVolume: number;
@@ -12,6 +14,7 @@ export interface Settings {
   damageNumbers: boolean;
   showMinimap: boolean;
   graphics: GraphicsQuality;
+  touchControls: TouchMode;
 }
 
 export interface Stats {
@@ -52,6 +55,7 @@ const defaultSettings = (): Settings => ({
   damageNumbers: true,
   showMinimap: true,
   graphics: 'high',
+  touchControls: 'auto',
 });
 
 const defaultStats = (): Stats => ({
@@ -94,6 +98,7 @@ export const loadProfile = (): Profile => {
     p.coins = Math.max(0, Number.isFinite(p.coins) ? Math.floor(p.coins) : 0);
     p.headshotTraining = Math.max(0, Math.min(TRAINING_MAX_RANK, Math.floor(p.headshotTraining || 0)));
     if (!GRAPHICS_PRESETS.includes(p.settings.graphics)) p.settings.graphics = 'high';
+    if (!TOUCH_MODES.includes(p.settings.touchControls)) p.settings.touchControls = 'auto';
     p.unlockedWeapons = Array.from(new Set([...STARTER_WEAPONS, ...(Array.isArray(parsed.unlockedWeapons) ? parsed.unlockedWeapons : [])])).filter(
       (id) => !!WEAPONS[id],
     );
@@ -115,6 +120,14 @@ export const saveProfile = (p: Profile) => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(p));
   } catch {
     /* storage may be unavailable: keep playing in memory */
+  }
+};
+
+export const hasStoredProfile = () => {
+  try {
+    return !!localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return false;
   }
 };
 

@@ -2,8 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#070a0f" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%2306090e'/%3E%3Cpath d='M11 51V13h8l13 19 13-19h8v38h-8V27L32 45 19 27v24z' fill='%23ff3d4e'/%3E%3C/svg%3E" />
     <title>MALFORM — The Fallen City</title>
   </head>
@@ -51,6 +54,16 @@
             <div class="boss-ability"><i data-ico="skull"></i><span id="boss-ability">SEISMIC SLAM</span></div>
           </div>
           <div class="boss-intro-bars hidden" id="boss-intro-bars"><i></i><i></i></div>
+          <!-- Weather event alert (one per weather change) -->
+          <div class="weather-alert hidden" id="weather-alert" role="status" aria-live="polite">
+            <span class="wa-icon"><i id="wa-icon" data-ico="weatherClear"></i></span>
+            <span class="wa-copy">
+              <span class="wa-kicker" id="wa-kicker">WEATHER EVENT</span>
+              <b class="wa-title" id="wa-title">RAIN</b>
+              <span class="wa-sub" id="wa-sub">Wet streets</span>
+            </span>
+            <span class="wa-timer"><i></i></span>
+          </div>
         </section>
 
         <!-- Top right: timer, coins, controls -->
@@ -111,7 +124,7 @@
             <div class="minimap-head"><span>THE FALLEN CITY</span><em>WORLD 01</em></div>
             <div class="minimap-foot" id="minimap-district">VESPER CROSSING</div>
           </div>
-          <div class="hud-hint"><span>Q</span> MELEE <i></i> <span>E</span> UTILITY <i></i> <span>R</span> RELOAD <i></i> <span>X</span> SIDEARM <i></i> <span>LMB</span> FOCUS</div>
+          <div class="hud-hint kb-only"><span>Q</span> MELEE <i></i> <span>E</span> UTILITY <i></i> <span>R</span> RELOAD <i></i> <span>X</span> SIDEARM <i></i> <span>LMB</span> FOCUS</div>
         </section>
 
         <!-- Tutorial panel -->
@@ -132,6 +145,22 @@
           <div class="announce-title" id="announce-title"></div>
           <div class="announce-sub" id="announce-sub"></div>
           <div class="announce-line"></div>
+        </div>
+
+        <!-- Touch controls (shown on touch screens or when forced in Settings) -->
+        <div class="touch-ui" id="touch-ui">
+          <div class="touch-aim" id="touch-aim"><span class="touch-aim-hint">DRAG TO AIM</span></div>
+          <div class="touch-reticle" id="touch-reticle"><i></i></div>
+          <div class="touch-move" id="touch-move">
+            <div class="joy-base" id="joy-base"><span class="joy-ring"></span><span class="joy-knob" id="joy-knob"></span></div>
+            <span class="joy-label">MOVE</span>
+          </div>
+          <div class="touch-buttons">
+            <button class="tbtn tbtn-reload" type="button" data-touch-key="KeyR" aria-label="Reload"><i data-ico="reload"></i><span>RELOAD</span></button>
+            <button class="tbtn tbtn-melee" type="button" data-touch-key="KeyQ" aria-label="Melee"><i data-ico="melee"></i><span>MELEE</span></button>
+            <button class="tbtn tbtn-util" type="button" data-touch-key="KeyE" aria-label="Use utility"><i data-ico="utility"></i><span>UTILITY</span></button>
+            <button class="tbtn tbtn-side" type="button" data-touch-key="KeyX" data-touch-hold="true" aria-label="Hold for sidearm"><i data-ico="pistol"></i><span>SIDEARM</span></button>
+          </div>
         </div>
 
         <div class="toast-layer" id="toast-layer"></div>

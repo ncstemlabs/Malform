@@ -5,6 +5,7 @@ export type EnemyKind = 'walker' | 'runner' | 'spitter' | 'brute' | 'screamer' |
 export type BossId = 'colossus' | 'stalker' | 'broodmother' | 'abomination' | 'origin';
 export type UtilityKind = 'grenade' | 'molotov' | 'medkit' | 'shock_mine' | 'drone';
 export type GameState =
+  | 'title'
   | 'menu'
   | 'loadout'
   | 'shop'

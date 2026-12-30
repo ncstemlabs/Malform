@@ -6,9 +6,10 @@ import type { UpgradeCard } from '../data/upgrades';
 import { SHOP_CATEGORIES, SHOP_ITEMS, getShopView } from '../data/shop';
 import type { ShopCategory } from '../data/shop';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
-import { trainingCost, TRAINING_MAX_RANK, baseHeadshotChance, MAX_HEADSHOT_CHANCE, GRAPHICS_PRESETS } from '../core/storage';
-import type { GraphicsQuality, Profile } from '../core/storage';
-import type { BossId, Rarity, SlotKey } from '../core/types';
+import { trainingCost, TRAINING_MAX_RANK, baseHeadshotChance, MAX_HEADSHOT_CHANCE, GRAPHICS_PRESETS, TOUCH_MODES } from '../core/storage';
+import type { GraphicsQuality, Profile, TouchMode } from '../core/storage';
+import type { BossId, Rarity, SlotKey, WeatherKind } from '../core/types';
+import { WEATHER_DEFS } from '../systems/weather';
 import { bossEntryAt } from '../systems/difficulty';
 import { districtAt } from '../world/world';
 import type { Game, RunSummary } from '../game/Game';
@@ -20,6 +21,7 @@ interface TutorialInfo {
   title: string;
   text: string;
   hint: string;
+  hintTouch?: string;
 }
 
 const WEATHER_ICON: Record<string, string> = {
@@ -100,6 +102,7 @@ export class UI {
   private shopInRun = false;
   private resetConfirm = false;
   private announceTimer: number | null = null;
+  private weatherAlertTimer: number | null = null;
   private bannerUntil = 0;
   private bossSegKey = '';
   private cache: Record<string, string> = {};
@@ -121,6 +124,7 @@ export class UI {
       'slot-chips', 'wc-icon', 'wc-slot', 'wc-name', 'wc-tags', 'wc-mag', 'wc-reserve', 'wc-reload', 'wc-reload-fill', 'wc-reload-text',
       'minimap', 'minimap-district', 'hud-br', 'tutorial-panel', 'tut-step', 'tut-title', 'tut-text', 'tut-hint', 'tut-dots', 'tut-skip',
       'announce', 'announce-kicker', 'announce-title', 'announce-sub',
+      'weather-alert', 'wa-icon', 'wa-kicker', 'wa-title', 'wa-sub',
     ];
     for (const id of ids) {
       const el = document.getElementById(id);
@@ -166,6 +170,11 @@ export class UI {
       el.classList.toggle('active', active);
       el.setAttribute('aria-pressed', String(active));
     });
+    this.overlay.querySelectorAll<HTMLElement>('[data-setting-touch]').forEach((el) => {
+      const active = el.dataset.settingTouch === s.touchControls;
+      el.classList.toggle('active', active);
+      el.setAttribute('aria-pressed', String(active));
+    });
     this.overlay.querySelectorAll<HTMLInputElement>('[data-setting-range]').forEach((el) => {
       const key = el.dataset.settingRange as keyof typeof s;
       const v = Math.round(Number(s[key]) * 100);
@@ -179,16 +188,57 @@ export class UI {
     });
   }
 
+  // ─────────────── title screen ───────────────
+
+  showTitle() {
+    const p = this.game.profile;
+    const st = p.stats;
+    this.resetConfirm = false;
+    this.setOverlay(
+      `<div class="screen title-screen">
+        <div class="title-top">
+          <span class="title-topline"><span class="live-dot"></span> OUTBREAK DAY 19 <i></i> FALLEN CITY QUARANTINE</span>
+          <button class="title-settings" type="button" data-action="title-settings">${icon('settings')} SETTINGS</button>
+        </div>
+        <div class="title-center">
+          <span class="title-kicker">TOP-DOWN SURVIVAL SHOOTER</span>
+          <h1 class="title-logo">MAL<span>FORM</span></h1>
+          <div class="title-sub"><i></i><b>THE FALLEN CITY</b><i></i></div>
+          <p class="title-tag">The city is lost. The only way out is through.</p>
+          <button class="title-start" type="button" data-action="title-start">
+            <span class="ts-play">${icon('play')}</span>
+            <span class="ts-copy"><b>TAP TO START</b><small>OR PRESS ENTER</small></span>
+            <span class="ts-arrow">${icon('arrow')}</span>
+          </button>
+          <div class="title-feats">
+            <span>6 INFECTED TYPES</span><i></i><span>5 BOSSES</span><i></i><span>LIVING WEATHER</span><i></i><span>ENDLESS NIGHT</span>
+          </div>
+        </div>
+        <div class="title-foot">
+          <div class="title-records">
+            <div><span>BEST SURVIVAL</span><b>${st.bestTime > 0 ? formatTime(st.bestTime) : '--:--'}</b></div>
+            <div><span>BANK</span><b class="gold">${icon('coin')} ${fmt(p.coins)}</b></div>
+            <div><span>ELIMINATIONS</span><b>${fmt(st.totalKills)}</b></div>
+            <div><span>BOSSES SLAIN</span><b>${fmt(st.bossesDefeated)}</b></div>
+          </div>
+          <div class="title-ver">BUILD 1.1.0 <i></i> KEYBOARD · MOUSE · TOUCH <i></i> ${this.game.touch?.isTouchDevice ? 'TOUCH CONTROLS READY' : 'LOCAL PROFILE SAVED'}</div>
+        </div>
+      </div>`,
+      'title',
+    );
+  }
+
   // ─────────────── main menu ───────────────
 
   showMenu() {
     const p = this.game.profile;
     const st = p.stats;
     this.resetConfirm = false;
+    const newSurvivor = !p.tutorialComplete;
     this.setOverlay(
       `<div class="screen menu-screen">
         <div class="menu-left">
-          <div class="menu-topline"><span class="live-dot"></span> OUTBREAK DAY 19 <i></i> FALLEN CITY QUARANTINE <i></i> SIGNAL WEAK</div>
+          <div class="menu-topline"><span class="live-dot"></span> <b>OUTBREAK DAY 19</b> <i class="mt-extra"></i> <span class="mt-extra">FALLEN CITY QUARANTINE</span> <i class="mt-extra"></i> <span class="mt-extra">SIGNAL WEAK</span></div>
           <div class="brand-block">
             <div class="brand-slash"></div>
             <div class="brand-kicker">TOP-DOWN SURVIVAL SHOOTER</div>
@@ -196,10 +246,11 @@ export class UI {
             <div class="brand-sub"><b>THE FALLEN CITY</b><i></i>WORLD 01</div>
             <p class="brand-tag">The city is lost. The only way out is through.</p>
           </div>
+          ${newSurvivor ? `<div class="menu-newbie"><i>${icon('info')}</i><span><b>NEW SURVIVOR</b> — START TRAINING TO LEARN THE CONTROLS</span></div>` : ''}
           <nav class="menu-nav">
             <button class="menu-btn primary" type="button" data-action="play">
               <span class="mb-ico">${icon('play')}</span>
-              <span class="mb-copy"><b>PLAY</b><small>DEPLOY INTO THE FALLEN CITY</small></span>
+              <span class="mb-copy"><b>${newSurvivor ? 'START TRAINING' : 'PLAY'}</b><small>${newSurvivor ? 'INTERACTIVE BOOT CAMP — 7 SHORT STEPS' : 'DEPLOY INTO THE FALLEN CITY'}</small></span>
               <span class="mb-arrow">${icon('arrow')}</span>
             </button>
             <div class="menu-grid">
@@ -216,7 +267,7 @@ export class UI {
               <div><span>ELIMINATIONS</span><b>${fmt(st.totalKills)}</b></div>
               <div><span>BOSSES SLAIN</span><b>${fmt(st.bossesDefeated)}</b></div>
             </div>
-            <div class="menu-note">AUTO-AIM COMBAT <i></i> LIMITED AMMUNITION <i></i> 6 ENEMY TYPES <i></i> 5 BOSSES <i></i> ENDLESS NIGHT</div>
+            <div class="menu-note">AUTO-AIM COMBAT <i></i> LIMITED AMMUNITION <i></i> 6 ENEMY TYPES <i></i> 5 BOSSES <i></i> WEATHER EVENTS <i></i> KEYBOARD + TOUCH</div>
           </div>
         </div>
         <div class="menu-right">
@@ -225,7 +276,7 @@ export class UI {
             <div class="menu-chip"><i>${icon('weatherStorm')}</i><div><b>LIVING WEATHER</b><span>Rain-slick streets, lightning storms, rolling fog and overcast nights.</span></div></div>
             <div class="menu-chip"><i>${icon('skull')}</i><div><b>FIVE UNIQUE BOSSES</b><span>Colossus, Stalker, Broodmother, Abomination and The Origin.</span></div></div>
           </div>
-          <div class="menu-version">MALFORM <i></i> BUILD 1.0.0 <i></i> LOCAL PROFILE SAVED</div>
+          <div class="menu-version">MALFORM <i></i> BUILD 1.1.0 <i></i> LOCAL PROFILE SAVED</div>
         </div>
       </div>`,
       'menu',
@@ -472,6 +523,10 @@ export class UI {
               <div class="set-copy"><b>Graphics preset</b><span>${s.graphics === 'low' ? 'Fastest. No bloom, fewer particles, rain and reflections.' : s.graphics === 'medium' ? 'Balanced lighting, bloom, reflections and weather.' : 'Full lighting, bloom, mirrored puddles, dense weather and effects.'}</span></div>
               <div class="set-control seg">${GRAPHICS_PRESETS.map((q: GraphicsQuality) => `<button type="button" class="seg-btn ${s.graphics === q ? 'active' : ''}" data-setting-graphics="${q}" aria-pressed="${s.graphics === q}">${q.toUpperCase()}</button>`).join('')}</div>
             </div>
+            <div class="set-row">
+              <div class="set-copy"><b>Touch controls</b><span>On-screen stick and buttons. AUTO shows them on touch screens, ON forces them on, OFF hides them.</span></div>
+              <div class="set-control seg">${TOUCH_MODES.map((q: TouchMode) => `<button type="button" class="seg-btn ${s.touchControls === q ? 'active' : ''}" data-setting-touch="${q}" aria-pressed="${s.touchControls === q}">${q.toUpperCase()}</button>`).join('')}</div>
+            </div>
             ${toggle('screenShake', 'Screen shake', 'Impact shake from explosions, bosses and heavy weapons.')}
             ${toggle('damageNumbers', 'Damage numbers', 'Floating damage values on hit. Headshot callouts stay visible.')}
             ${toggle('showMinimap', 'Minimap', 'Tactical city minimap in the bottom-right corner.')}
@@ -479,7 +534,7 @@ export class UI {
           <section class="settings-side">
             <div class="settings-panel">
               <div class="section-title"><span class="eyebrow">CONTROLS</span><h3>FIELD MANUAL</h3></div>
-              <div class="controls-grid">
+              <div class="controls-grid kb-only">
                 <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Move (or arrow keys)</span></div>
                 <div><kbd>LMB</kbd><span>Focus fire on threat nearest cursor</span></div>
                 <div><kbd>X</kbd><span>Hold to fire the secondary sidearm</span></div>
@@ -490,6 +545,17 @@ export class UI {
                 <div><kbd>B</kbd><span>Open the Shop (run)</span></div>
                 <div><kbd>ESC</kbd><kbd>P</kbd><span>Pause / back</span></div>
                 <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><span>Select upgrade card</span></div>
+              </div>
+              <div class="controls-grid touch-only">
+                <div><kbd>STICK</kbd><span>Left side: move (push far to run)</span></div>
+                <div><kbd>DRAG</kbd><span>Right side: aim and focus fire</span></div>
+                <div><kbd>AUTO</kbd><span>Weapons fire at the nearest infected</span></div>
+                <div><kbd>RELOAD</kbd><span>Top up the magazine early</span></div>
+                <div><kbd>MELEE</kbd><span>Swing at the nearest infected</span></div>
+                <div><kbd>UTILITY</kbd><span>Use utility at your aim point</span></div>
+                <div><kbd>SIDEARM</kbd><span>Hold to fire the backup gun</span></div>
+                <div><kbd>SHOP</kbd><span>Top-right button opens the shop</span></div>
+                <div><kbd>PAUSE</kbd><span>Top-right button pauses the run</span></div>
               </div>
             </div>
             <div class="settings-panel">
@@ -537,8 +603,11 @@ export class UI {
             <button class="btn wide" type="button" data-action="restart">${icon('reload')} RESTART RUN</button>
             <button class="btn wide danger-ghost" type="button" data-action="to-menu">${icon('close')} MAIN MENU</button>
           </div>
-          <div class="pause-foot">
+          <div class="pause-foot kb-only">
             <span><kbd>WASD</kbd> MOVE</span><span><kbd>LMB</kbd> FOCUS FIRE</span><span><kbd>R</kbd> RELOAD</span><span><kbd>Q</kbd> MELEE</span><span><kbd>E</kbd> UTILITY</span><span><kbd>X</kbd> SIDEARM</span>
+          </div>
+          <div class="pause-foot touch-only">
+            <span><kbd>STICK</kbd> MOVE</span><span><kbd>DRAG</kbd> AIM</span><span><kbd>RELOAD</kbd> MAGAZINE</span><span><kbd>MELEE</kbd> STRIKE</span><span><kbd>UTILITY</kbd> USE</span><span><kbd>SIDEARM</kbd> HOLD</span>
           </div>
           ${boss ? `<div class="pause-boss">ACTIVE BOSS: <b style="color:${boss.boss!.def.accent}">${boss.boss!.def.name}</b></div>` : ''}
         </div>
@@ -644,9 +713,13 @@ export class UI {
           <span class="eyebrow glow">TRAINING COMPLETE // CERTIFIED SURVIVOR</span>
           <h2>YOU ARE READY</h2>
           <p>You know how to move, let your weapon work, reload under pressure, collect supplies and charms, choose upgrades, spend coins and read the danger level.</p>
-          <div class="complete-keys">
+          <div class="complete-keys kb-only">
             <div><kbd>WASD</kbd><span>MOVE</span></div><div><kbd>LMB</kbd><span>FOCUS FIRE</span></div><div><kbd>R</kbd><span>RELOAD</span></div>
             <div><kbd>Q</kbd><span>MELEE</span></div><div><kbd>E</kbd><span>UTILITY</span></div><div><kbd>B</kbd><span>SHOP</span></div>
+          </div>
+          <div class="complete-keys touch-only">
+            <div><kbd>STICK</kbd><span>MOVE</span></div><div><kbd>DRAG</kbd><span>AIM</span></div><div><kbd>RELOAD</kbd><span>RELOAD</span></div>
+            <div><kbd>MELEE</kbd><span>STRIKE</span></div><div><kbd>UTILITY</kbd><span>USE</span></div><div><kbd>SHOP</kbd><span>SHOP</span></div>
           </div>
           <div class="complete-note"><i>${icon('info')}</i><span>The Fallen City starts calm. Stay mobile, manage your reserves and watch the danger meter climb toward <b>NIGHTMARE</b>.</span></div>
           <div class="complete-actions">
@@ -669,7 +742,7 @@ export class UI {
     this.$['tut-step'].textContent = `STEP ${info.step + 1} / ${info.total}`;
     this.$['tut-title'].textContent = info.title;
     this.$['tut-text'].textContent = info.text;
-    this.$['tut-hint'].textContent = info.hint;
+    this.$['tut-hint'].textContent = this.game.touch?.enabled ? (info.hintTouch ?? info.hint) : info.hint;
     this.$['tut-dots'].innerHTML = Array.from({ length: info.total }, (_, i) => `<i class="${i < info.step ? 'done' : i === info.step ? 'active' : ''}"></i>`).join('');
   }
 
@@ -713,6 +786,37 @@ export class UI {
     this.$['boss-intro-bars']?.classList.add('hidden');
   }
 
+  /** Slim banner under the danger meter that names the weather event that just started. */
+  showWeatherAlert(kind: WeatherKind) {
+    const el = this.$['weather-alert'];
+    if (!el) return;
+    const def = WEATHER_DEFS[kind];
+    const iconEl = this.$['wa-icon'];
+    if (iconEl) iconEl.innerHTML = icon(WEATHER_ICON[kind] ?? 'weatherClear');
+    this.setText('wa-kicker', `WEATHER EVENT // ${def.eventTag}`);
+    this.setText('wa-title', def.label);
+    this.setText('wa-sub', def.effect);
+    el.className = `weather-alert tone-${kind}`;
+    void el.offsetWidth;
+    el.classList.add('show');
+    el.classList.remove('hidden');
+    if (this.weatherAlertTimer) window.clearTimeout(this.weatherAlertTimer);
+    this.weatherAlertTimer = window.setTimeout(() => {
+      el.classList.remove('show');
+      this.weatherAlertTimer = window.setTimeout(() => el.classList.add('hidden'), 400);
+    }, 5600);
+  }
+
+  hideWeatherAlert() {
+    const el = this.$['weather-alert'];
+    if (this.weatherAlertTimer) window.clearTimeout(this.weatherAlertTimer);
+    this.weatherAlertTimer = null;
+    if (el) {
+      el.classList.remove('show');
+      el.classList.add('hidden');
+    }
+  }
+
   toast(text: string, tone: 'info' | 'good' | 'warn' | 'danger' | 'gold' = 'info', iconName = 'info') {
     const el = document.createElement('div');
     el.className = `toast tone-${tone}`;
@@ -727,6 +831,10 @@ export class UI {
 
   showHud(show: boolean) {
     this.hud.classList.toggle('hidden', !show);
+    if (show) {
+      this.game.touch?.layout();
+      window.requestAnimationFrame(() => this.game.touch?.layout());
+    }
   }
 
   hideHud() {
@@ -737,6 +845,18 @@ export class UI {
 
   private onOverlayClick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
+    const touchBtn = target?.closest<HTMLElement>('[data-setting-touch]');
+    if (touchBtn && !target?.closest('[data-action]')) {
+      const q = touchBtn.dataset.settingTouch as TouchMode;
+      const g = this.game;
+      if (q && g.profile.settings.touchControls !== q) {
+        g.audio.unlock();
+        g.audio.play('click');
+        g.setSetting('touchControls', q);
+        this.renderSettings();
+      }
+      return;
+    }
     const gfxBtn = target?.closest<HTMLElement>('[data-setting-graphics]');
     if (gfxBtn && !target?.closest('[data-action]')) {
       const q = gfxBtn.dataset.settingGraphics as GraphicsQuality;
@@ -750,12 +870,22 @@ export class UI {
       return;
     }
     const btn = target?.closest<HTMLElement>('[data-action]');
-    if (!btn || btn.hasAttribute('disabled')) return;
+    if (!btn) {
+      // Tapping or clicking anywhere on the title screen starts the game.
+      if (this.overlay.dataset.screen === 'title') this.game.confirmTitle();
+      return;
+    }
+    if (btn.hasAttribute('disabled')) return;
     const action = btn.dataset.action;
     const g = this.game;
     g.audio.unlock();
     switch (action) {
-      case 'play': g.startRun(); break;
+      case 'title-start': g.confirmTitle(); break;
+      case 'title-settings': g.openSettings('title'); break;
+      case 'play':
+        if (!g.profile.tutorialComplete) g.startTutorial();
+        else g.startRun();
+        break;
       case 'loadout': g.showScreen('loadout'); break;
       case 'shop': g.showScreen('shop'); break;
       case 'stats': g.showScreen('stats'); break;
@@ -1058,6 +1188,7 @@ export class UI {
     if (rl && rfill && rtext) {
       rl.classList.toggle('reloading', slot.reloading);
       rl.classList.toggle('empty', !slot.reloading && slot.mag === 0);
+      const touch = !!this.game.touch?.enabled;
       if (slot.reloading) {
         const prog = 1 - clamp(slot.reloadTimer / Math.max(0.01, slot.reloadDuration), 0, 1);
         rfill.style.width = `${prog * 100}%`;
@@ -1065,9 +1196,9 @@ export class UI {
       } else {
         rfill.style.width = `${slot.mag === 0 ? 0 : 100}%`;
         if (slot.mag === 0 && slot.reserve === 0) this.setText('wc-reload-text', 'OUT OF AMMO — RELOAD OR SWITCH GEAR');
-        else if (slot.mag === 0) this.setText('wc-reload-text', 'EMPTY — PRESS R TO RELOAD');
-        else if (slot.mag < slot.maxMag) this.setText('wc-reload-text', `R — RELOAD  ·  ${slot.mag} / ${slot.maxMag}`);
-        else this.setText('wc-reload-text', 'MAGAZINE FULL  ·  R — RELOAD');
+        else if (slot.mag === 0) this.setText('wc-reload-text', touch ? 'EMPTY — TAP RELOAD' : 'EMPTY — PRESS R TO RELOAD');
+        else if (slot.mag < slot.maxMag) this.setText('wc-reload-text', touch ? `TAP RELOAD  ·  ${slot.mag} / ${slot.maxMag}` : `R — RELOAD  ·  ${slot.mag} / ${slot.maxMag}`);
+        else this.setText('wc-reload-text', touch ? 'MAGAZINE FULL  ·  TAP RELOAD' : 'MAGAZINE FULL  ·  R — RELOAD');
       }
     }
 
