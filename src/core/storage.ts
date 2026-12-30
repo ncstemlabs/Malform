@@ -1,0 +1,125 @@
+import type { BossId, SlotKey } from './types';
+import { WEAPONS, STARTER_WEAPONS } from '../data/weapons';
+
+export interface Settings {
+  masterVolume: number;
+  sfxVolume: number;
+  ambienceVolume: number;
+  screenShake: boolean;
+  damageNumbers: boolean;
+  showMinimap: boolean;
+}
+
+export interface Stats {
+  runs: number;
+  deaths: number;
+  bestTime: number;
+  totalKills: number;
+  totalCoinsEarned: number;
+  totalCharms: number;
+  bossesDefeated: number;
+  bossKills: Record<BossId, number>;
+  headshots: number;
+  upgradesPicked: number;
+}
+
+export interface Profile {
+  version: number;
+  coins: number;
+  unlockedWeapons: string[];
+  loadout: Record<SlotKey, string>;
+  headshotTraining: number;
+  tutorialComplete: boolean;
+  stats: Stats;
+  settings: Settings;
+}
+
+export const STORAGE_KEY = 'malform.profile.v1';
+export const MAX_HEADSHOT_CHANCE = 0.9;
+export const BASE_HEADSHOT_CHANCE = 0.15;
+export const TRAINING_STEP = 0.03;
+export const TRAINING_MAX_RANK = 10;
+
+const defaultSettings = (): Settings => ({
+  masterVolume: 0.8,
+  sfxVolume: 0.85,
+  ambienceVolume: 0.55,
+  screenShake: true,
+  damageNumbers: true,
+  showMinimap: true,
+});
+
+const defaultStats = (): Stats => ({
+  runs: 0,
+  deaths: 0,
+  bestTime: 0,
+  totalKills: 0,
+  totalCoinsEarned: 0,
+  totalCharms: 0,
+  bossesDefeated: 0,
+  bossKills: { colossus: 0, stalker: 0, broodmother: 0, abomination: 0, origin: 0 },
+  headshots: 0,
+  upgradesPicked: 0,
+});
+
+export const createDefaultProfile = (): Profile => ({
+  version: 1,
+  coins: 0,
+  unlockedWeapons: [...STARTER_WEAPONS],
+  loadout: { primary: 'starter_pistol', secondary: 'backup_handgun', melee: 'knife', utility: 'grenade' },
+  headshotTraining: 0,
+  tutorialComplete: false,
+  stats: defaultStats(),
+  settings: defaultSettings(),
+});
+
+export const loadProfile = (): Profile => {
+  const base = createDefaultProfile();
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<Profile>;
+    const p: Profile = {
+      ...base,
+      ...parsed,
+      stats: { ...base.stats, ...(parsed.stats ?? {}), bossKills: { ...base.stats.bossKills, ...(parsed.stats?.bossKills ?? {}) } },
+      settings: { ...base.settings, ...(parsed.settings ?? {}) },
+      loadout: { ...base.loadout, ...(parsed.loadout ?? {}) },
+    };
+    p.coins = Math.max(0, Number.isFinite(p.coins) ? Math.floor(p.coins) : 0);
+    p.headshotTraining = Math.max(0, Math.min(TRAINING_MAX_RANK, Math.floor(p.headshotTraining || 0)));
+    p.unlockedWeapons = Array.from(new Set([...STARTER_WEAPONS, ...(Array.isArray(parsed.unlockedWeapons) ? parsed.unlockedWeapons : [])])).filter(
+      (id) => !!WEAPONS[id],
+    );
+    for (const slot of ['primary', 'secondary', 'melee', 'utility'] as SlotKey[]) {
+      const id = p.loadout[slot];
+      const def = WEAPONS[id];
+      if (!def || def.slot !== slot || !p.unlockedWeapons.includes(id)) {
+        p.loadout[slot] = base.loadout[slot];
+      }
+    }
+    return p;
+  } catch {
+    return base;
+  }
+};
+
+export const saveProfile = (p: Profile) => {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(p));
+  } catch {
+    /* storage may be unavailable: keep playing in memory */
+  }
+};
+
+export const clearProfile = () => {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+};
+
+export const trainingCost = (rank: number) => Math.round(180 * Math.pow(1.55, Math.max(0, rank)) / 10) * 10;
+export const baseHeadshotChance = (p: Profile) =>
+  Math.min(MAX_HEADSHOT_CHANCE, BASE_HEADSHOT_CHANCE + p.headshotTraining * TRAINING_STEP);

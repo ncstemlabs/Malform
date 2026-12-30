@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070a0f" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%2306090e'/%3E%3Cpath d='M11 51V13h8l13 19 13-19h8v38h-8V27L32 45 19 27v24z' fill='%23ff3d4e'/%3E%3C/svg%3E" />
+    <title>MALFORM — The Fallen City</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game" aria-label="Malform game view"></canvas>
+      <div id="grain"></div>
+
+      <div id="hud" class="hud hidden">
+        <!-- Top left: vitals + weather -->
+        <section class="hud-tl">
+          <div class="panel vitals">
+            <div class="vitals-head">
+              <span class="vitals-label"><i data-ico="heart"></i> VITALS</span>
+              <span class="vitals-title">SURVIVOR // RAVEN-07</span>
+            </div>
+            <div class="hp-row">
+              <div class="hp-bar"><div class="hp-fill" id="hud-hp-fill"></div><div class="hp-shine"></div></div>
+              <div class="hp-num"><span id="hud-hp-text">100</span><small>/ 100</small></div>
+            </div>
+            <div class="vitals-sub">
+              <span class="weather-pill"><i id="hud-weather-icon" data-ico="weather-clear"></i><b id="hud-weather-label">CLEAR</b><span id="hud-weather-blurb">Quiet night</span></span>
+              <span class="adrenaline-pill hidden" id="hud-adrenaline">ADRENALINE</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Top center: danger + boss -->
+        <section class="hud-tc">
+          <div class="danger" id="danger-root">
+            <div class="danger-head">
+              <span class="danger-cap">DANGER LEVEL</span>
+              <span class="danger-label" id="danger-label">BEGINNER</span>
+              <span class="danger-pct" id="danger-pct">2%</span>
+            </div>
+            <div class="danger-bar"><div class="danger-fill" id="danger-fill"></div><div class="danger-ticks"><i></i><i></i><i></i><i></i><i></i></div></div>
+          </div>
+          <div class="boss-wrap hidden" id="boss-wrap">
+            <div class="boss-head">
+              <span class="boss-title-tag" id="boss-title-tag">01 // FIRST BOSS</span>
+              <span class="boss-phase" id="boss-phase">PHASE 1 / 2</span>
+            </div>
+            <div class="boss-name" id="boss-name">THE COLOSSUS</div>
+            <div class="boss-bar"><div class="boss-fill" id="boss-fill"></div><div class="boss-segs" id="boss-segs"></div></div>
+            <div class="boss-ability"><i data-ico="skull"></i><span id="boss-ability">SEISMIC SLAM</span></div>
+          </div>
+          <div class="boss-intro-bars hidden" id="boss-intro-bars"><i></i><i></i></div>
+        </section>
+
+        <!-- Top right: timer, coins, controls -->
+        <section class="hud-tr">
+          <div class="panel tr-panel">
+            <div class="timer-row">
+              <div class="timer-wrap">
+                <span class="cap">SURVIVAL TIME</span>
+                <div class="timer" id="hud-timer">00:00</div>
+              </div>
+              <div class="stat-pair">
+                <div class="stat-chip coin"><i data-ico="coin"></i><span id="hud-coins">0</span><small>COINS</small></div>
+                <div class="stat-chip kill"><i data-ico="skull"></i><span id="hud-kills">0</span><small>KILLS</small></div>
+              </div>
+            </div>
+            <div class="tr-actions">
+              <button class="hud-btn" id="btn-shop" type="button"><i data-ico="shop"></i> SHOP <kbd>B</kbd></button>
+              <button class="hud-btn" id="btn-pause" type="button"><i data-ico="pause"></i> <kbd>ESC</kbd></button>
+            </div>
+            <div class="next-boss" id="hud-next-boss">NEXT BOSS 04:00</div>
+          </div>
+        </section>
+
+        <!-- Bottom left: charm + weapon dock -->
+        <section class="hud-bl">
+          <div class="charm-row" id="charm-row">
+            <div class="charm-emblem"><i data-ico="charm"></i></div>
+            <div class="charm-body">
+              <div class="charm-head"><span>CHARM PROGRESSION</span><b id="charm-text">0 / 12</b><em id="charm-level">LV 1</em></div>
+              <div class="charm-bar"><div class="charm-fill" id="charm-fill"></div></div>
+            </div>
+          </div>
+          <div class="weapon-dock" id="weapon-dock">
+            <div class="slot-chips" id="slot-chips"></div>
+            <div class="weapon-card">
+              <div class="wc-icon" id="wc-icon"></div>
+              <div class="wc-main">
+                <div class="wc-top"><span class="wc-slot" id="wc-slot">PRIMARY</span><span class="wc-mode">AUTO-FIRE</span></div>
+                <div class="wc-name" id="wc-name">STARTER PISTOL</div>
+                <div class="wc-tags" id="wc-tags"></div>
+              </div>
+              <div class="wc-ammo">
+                <div class="wc-ammo-num"><span id="wc-mag">12</span><small id="wc-reserve">/ 72</small></div>
+                <div class="wc-ammo-label">MAGAZINE <span>·</span> RESERVE</div>
+              </div>
+              <div class="wc-reload" id="wc-reload">
+                <div class="wc-reload-track"><div class="wc-reload-fill" id="wc-reload-fill"></div></div>
+                <span id="wc-reload-text">R — RELOAD</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Bottom right: minimap -->
+        <section class="hud-br" id="hud-br">
+          <div class="minimap-frame">
+            <canvas id="minimap" width="360" height="246"></canvas>
+            <div class="minimap-head"><span>THE FALLEN CITY</span><em>WORLD 01</em></div>
+            <div class="minimap-foot" id="minimap-district">VESPER CROSSING</div>
+          </div>
+          <div class="hud-hint"><span>Q</span> MELEE <i></i> <span>E</span> UTILITY <i></i> <span>R</span> RELOAD <i></i> <span>X</span> SIDEARM <i></i> <span>LMB</span> FOCUS</div>
+        </section>
+
+        <!-- Tutorial panel -->
+        <div class="tutorial-panel hidden" id="tutorial-panel">
+          <div class="tut-top">
+            <span class="tut-step" id="tut-step">STEP 1 / 7</span>
+            <button class="tut-skip" id="tut-skip" type="button">SKIP TUTORIAL <i data-ico="close"></i></button>
+          </div>
+          <div class="tut-title" id="tut-title">MOVE</div>
+          <div class="tut-text" id="tut-text"></div>
+          <div class="tut-bottom"><span class="tut-hint" id="tut-hint"></span><div class="tut-dots" id="tut-dots"></div></div>
+        </div>
+
+        <!-- Boss / area announcement -->
+        <div class="announce hidden" id="announce">
+          <div class="announce-line"></div>
+          <div class="announce-kicker" id="announce-kicker"></div>
+          <div class="announce-title" id="announce-title"></div>
+          <div class="announce-sub" id="announce-sub"></div>
+          <div class="announce-line"></div>
+        </div>
+
+        <div class="toast-layer" id="toast-layer"></div>
+      </div>
+
+      <div id="overlay" class="overlay"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

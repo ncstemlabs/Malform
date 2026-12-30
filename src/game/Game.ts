@@ -1,0 +1,1255 @@
+import { clamp, dist, formatTime, pickWeighted, rand, randInt, TAU } from '../core/utils';
+import { baseHeadshotChance, clearProfile, createDefaultProfile, loadProfile, saveProfile, trainingCost } from '../core/storage';
+import type { Profile } from '../core/storage';
+import type { BossId, EnemyKind, GameState, SlotKey } from '../core/types';
+import { WEAPONS, buildGunRuntime, buildMeleeRuntime, buildUtilityRuntime, createBaseStats } from '../data/weapons';
+import type { CombatStats, GunRuntime } from '../data/weapons';
+import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
+import { UPGRADES_BY_ID, rarityWeights, rollUpgradeCards } from '../data/upgrades';
+import type { UpgradeCard } from '../data/upgrades';
+import { getShopItem, getShopView } from '../data/shop';
+import { buildWorld, districtAt, type WorldData } from '../world/world';
+import { createWorldCanvas, drawWorldBase } from '../world/renderer';
+import { renderLighting, type DynamicLight } from '../world/lighting';
+import { AudioSystem } from '../systems/audio';
+import { InputSystem } from '../systems/input';
+import { WeatherSystem } from '../systems/weather';
+import { DifficultySystem, bossEntryAt } from '../systems/difficulty';
+import { FlowField } from '../systems/pathfinding';
+import { UI } from '../ui/UI';
+import { RunState, charmGoalForLevel } from './run';
+import type { SummaryUpgrade } from './run';
+import { createPlayer, drawPlayer, updatePlayer } from './player';
+import type { PlayerState } from './player';
+import { spawnBossEnemy, spawnEnemy, findSpawnPosition, updateEnemies, drawEnemies } from './enemies';
+import { currentBoss } from './bosses';
+import {
+  damageEnemy, damagePlayer, explodeAt, killEnemy, updateWeapons, updateProjectiles, updateDrone, useMelee, useUtility,
+} from './combat';
+import type { DamageOpts, DamageResult, ExplodeOpts } from './combat';
+import { updatePickups, drawPickups, spawnPickupAt, spawnBossRewards } from './pickups';
+import {
+  updateWorldFx, drawGroundFx, drawTopFx, drawCorpses, addFloat, spawnBurst, spawnEmber, spawnDust, spawnTrail, spawnPortalFx,
+  spawnCrosshairFx, spawnExplosionFx, spawnShockwave, addArc, addTelegraph, addSlashFx, collectDynamicLights, spawnParticle,
+} from './worldfx';
+import {
+  createTutorialState, startTutorialStep, updateTutorial, onTutorialPickup, onTutorialUpgradeSelected, onTutorialPurchase,
+} from './tutorial';
+import type { TutorialState } from './tutorial';
+import type {
+  Enemy, PlayerProjectile, EnemyProjectile, Pickup, Particle, FloatText, Telegraph, ShockwaveFx, ArcFx, ExplosionFx, FireZone,
+  ShockField, Mine, ThrownUtility, SlashFx, DroneState, CorpseFx,
+} from './entities';
+
+export interface RunSummary {
+  mode: 'normal' | 'tutorial';
+  time: number;
+  kills: number;
+  headshots: number;
+  coinsEarned: number;
+  charmsCollected: number;
+  bossesDefeated: BossId[];
+  bossNames: string[];
+  upgrades: SummaryUpgrade[];
+  newBest: boolean;
+  bestTime: number;
+  damageDealt: number;
+  damageTaken: number;
+  level: number;
+  survivedTutorial: boolean;
+}
+
+export type ShopReturn = 'menu' | 'run' | 'dead';
+
+export class Game {
+  world: WorldData;
+  bgCanvas: HTMLCanvasElement;
+  weather: WeatherSystem;
+  menuWeather: WeatherSystem;
+  difficulty = new DifficultySystem();
+  audio = new AudioSystem();
+  input = new InputSystem();
+  ui!: UI;
+  profile: Profile;
+
+  state: GameState = 'menu';
+  settingsReturn: GameState = 'menu';
+  shopReturn: ShopReturn = 'menu';
+  run: RunState | null = null;
+  player: PlayerState;
+
+  cam = { x: 1100, y: 1070, zoom: 1.1, shakeX: 0, shakeY: 0, viewW: 1280, viewH: 800 };
+  screenW = 1280;
+  screenH = 800;
+  dpr = 1;
+  canvas!: HTMLCanvasElement;
+  ctx!: CanvasRenderingContext2D;
+  time = 0;
+  lastTs = 0;
+  lastDt = 0;
+  shakePower = 0;
+  hurtVignette = 0;
+  menuCamX = 1200;
+  menuCamY = 1050;
+
+  enemies: Enemy[] = [];
+  enemyProjectiles: EnemyProjectile[] = [];
+  projectiles: PlayerProjectile[] = [];
+  pickups: Pickup[] = [];
+  particles: Particle[] = [];
+  floats: FloatText[] = [];
+  corpses: CorpseFx[] = [];
+  telegraphs: Telegraph[] = [];
+  shockwaves: ShockwaveFx[] = [];
+  arcs: ArcFx[] = [];
+  explosions: ExplosionFx[] = [];
+  fireZones: FireZone[] = [];
+  shockFields: ShockField[] = [];
+  mines: Mine[] = [];
+  thrown: ThrownUtility[] = [];
+  slashes: SlashFx[] = [];
+  drone: DroneState = {
+    active: false, timer: 0, maxTimer: 14, angle: 0, x: 0, y: 0, cooldown: 0, shotTimer: 0, targetId: null, damage: 14, range: 430, fireRate: 2.6,
+  };
+
+  flow: FlowField;
+  bossFlow: FlowField;
+  bossScheduleIndex = 0;
+  directorTimer = 0;
+  bossDefeatedCount = 0;
+  lastDistrictId = '';
+  lastDistrictCheck = 0;
+  private idCounter = 1;
+  tutorial: TutorialState | null = null;
+  currentCards: UpgradeCard[] = [];
+  summary: RunSummary | null = null;
+  private runFinalized = false;
+  private dirty = false;
+  private saveTimer = 0;
+  private messageCooldown = 0;
+
+  constructor(profile?: Profile) {
+    this.profile = profile ?? loadProfile();
+    this.world = buildWorld();
+    this.bgCanvas = createWorldCanvas(this.world);
+    this.weather = new WeatherSystem('clear');
+    this.menuWeather = new WeatherSystem('rain', true);
+    this.player = createPlayer(this.world.start.x, this.world.start.y);
+    this.flow = new FlowField(this.world, 14, false);
+    this.bossFlow = new FlowField(this.world, 50, true);
+  }
+
+  async init() {
+    this.canvas = document.getElementById('game') as HTMLCanvasElement;
+    this.ctx = this.canvas.getContext('2d')!;
+    this.input.attach(this.canvas);
+    this.input.onAnyInput = () => {
+      this.audio.unlock();
+      this.applyAudioSettings();
+    };
+    this.ui = new UI(this);
+    window.addEventListener('resize', () => this.resize());
+    this.resize();
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.state === 'playing') this.pauseGame();
+    });
+    this.applyAudioSettings();
+    this.ui.applySettings();
+    if (!this.profile.tutorialComplete) {
+      this.startTutorial();
+    } else {
+      this.enterMenu();
+    }
+    this.lastTs = performance.now();
+    requestAnimationFrame((ts) => this.loop(ts));
+  }
+
+  applyAudioSettings() {
+    const s = this.profile.settings;
+    this.audio.setVolumes(s.masterVolume, s.sfxVolume, s.ambienceVolume);
+  }
+
+  resize() {
+    this.screenW = window.innerWidth;
+    this.screenH = window.innerHeight;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.round(this.screenW * this.dpr);
+    this.canvas.height = Math.round(this.screenH * this.dpr);
+    this.cam.zoom = clamp(Math.min(this.screenW / 1280, this.screenH / 800), 0.72, 1.38);
+    this.cam.viewW = this.screenW / this.cam.zoom;
+    this.cam.viewH = this.screenH / this.cam.zoom;
+  }
+
+  nextId() {
+    return this.idCounter++;
+  }
+
+  // ─────────────── data helpers exposed to modules ───────────────
+
+  addFloat(x: number, y: number, text: string, color = '#f1f5f8', size = 14, crit = false) {
+    addFloat(this, x, y, text, color, size, crit);
+  }
+
+  spawnParticle(p: Particle) { spawnParticle(this, p); }
+  spawnBurst(x: number, y: number, count: number, color: string, speed: number, duration: number, kind: Particle['kind'], color2?: string) {
+    spawnBurst(this, x, y, count, color, speed, duration, kind, color2);
+  }
+  spawnEmber(x: number, y: number, count: number, color: string) { spawnEmber(this, x, y, count, color); }
+  spawnDust(x: number, y: number, count: number, color: string) { spawnDust(this, x, y, count, color); }
+  spawnTrail(x: number, y: number, color: string, size: number) { spawnTrail(this, x, y, color, size); }
+  spawnPortalFx(x: number, y: number, color: string) { spawnPortalFx(this, x, y, color); }
+  spawnCrosshairFx(x: number, y: number) { spawnCrosshairFx(this, x, y); }
+  spawnExplosionFx(x: number, y: number, radius: number, color: string, color2: string, duration: number) { spawnExplosionFx(this, x, y, radius, color, color2, duration); }
+  spawnShockwave(x: number, y: number, startR: number, endR: number, duration: number, color: string, width: number) { spawnShockwave(this, x, y, startR, endR, duration, color, width); }
+  addArc(x1: number, y1: number, x2: number, y2: number, color: string, width: number, life: number, jitter = 12) { addArc(this, x1, y1, x2, y2, color, width, life, jitter); }
+  addTelegraph(kind: 'circle' | 'line', x: number, y: number, radius: number, duration: number, damage: number, color: string, source: 'boss' | 'brute', opts: { x2?: number; y2?: number; width?: number } = {}) {
+    return addTelegraph(this, kind, x, y, radius, duration, damage, color, source, opts);
+  }
+  addSlashFx(x: number, y: number, angle: number, arc: number, reach: number, color: string, weaponId: string) { addSlashFx(this, x, y, angle, arc, reach, color, weaponId); }
+
+  addShake(amount: number) {
+    if (!this.profile.settings.screenShake) return;
+    this.shakePower = Math.min(26, Math.max(this.shakePower, amount));
+  }
+
+  addShockwave(x: number, y: number, startR: number, endR: number, duration: number, color: string, width: number) {
+    spawnShockwave(this, x, y, startR, endR, duration, color, width);
+  }
+
+  spawnCorpse(e: Enemy) {
+    const size = e.boss ? e.radius * 1.15 : e.radius;
+    this.corpses.push({
+      x: e.x, y: e.y, angle: e.facing, kind: e.kind, size, life: e.boss ? 6 : 4.2, maxLife: e.boss ? 6 : 4.2,
+      seed: rand(0, TAU), color: e.boss ? e.boss.def.accent : (ENEMY_DEFS[e.kind]?.color ?? '#8f9a8a'),
+    });
+    if (this.corpses.length > 40) this.corpses.shift();
+  }
+
+  spawnAddEnemy(kind: EnemyKind, x: number, y: number): Enemy {
+    return spawnEnemy(this, kind, x, y, { summoned: true });
+  }
+
+  summonAdd(kind: EnemyKind, x: number, y: number) {
+    const e = spawnEnemy(this, kind, x, y, { summoned: true });
+    this.spawnPortalFx(e.x, e.y, '#c77bff');
+    return e;
+  }
+
+  summonEgg(x: number, y: number, hatch: number) {
+    const e = spawnEnemy(this, 'egg', x, y, { hatch });
+    this.spawnPortalFx(e.x, e.y, '#ff6ec7');
+    return e;
+  }
+
+  fireEnemyProjectile(x: number, y: number, angle: number, speed: number, damage: number, kind: EnemyProjectile['kind'], color: string, radius = 7) {
+    const p: EnemyProjectile = {
+      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, radius, damage, life: 6.5, maxLife: 6.5, color, kind, rot: angle,
+      spin: kind === 'bone' ? 11 : 0, trail: [],
+    };
+    this.enemyProjectiles.push(p);
+  }
+
+  damageEnemy(e: Enemy, amount: number, opts: DamageOpts): DamageResult {
+    return damageEnemy(this, e, amount, opts);
+  }
+
+  damagePlayer(amount: number, sx: number, sy: number, source: string): boolean {
+    return damagePlayer(this, amount, sx, sy, source);
+  }
+
+  explodeAt(x: number, y: number, radius: number, damage: number, opts: ExplodeOpts) {
+    explodeAt(this, x, y, radius, damage, opts);
+  }
+
+  playerMessage(text: string, color = '#ffb56b') {
+    if (this.messageCooldown > 0) return;
+    this.messageCooldown = 1.1;
+    this.addFloat(this.player.x, this.player.y - 54, text, color, 13);
+  }
+
+  markDirty() {
+    this.dirty = true;
+    if (this.saveTimer > 1.5) this.saveTimer = 1.5;
+  }
+
+  saveNow() {
+    saveProfile(this.profile);
+    this.dirty = false;
+  }
+
+  // ─────────────── state transitions ───────────────
+
+  private clearRunEntities() {
+    this.enemies = [];
+    this.enemyProjectiles = [];
+    this.projectiles = [];
+    this.pickups = [];
+    this.particles = [];
+    this.floats = [];
+    this.corpses = [];
+    this.telegraphs = [];
+    this.shockwaves = [];
+    this.arcs = [];
+    this.explosions = [];
+    this.fireZones = [];
+    this.shockFields = [];
+    this.mines = [];
+    this.thrown = [];
+    this.slashes = [];
+    this.drone.active = false;
+    this.flow = new FlowField(this.world, 14, false);
+    this.bossFlow = new FlowField(this.world, 50, true);
+  }
+
+  private resetGameplay() {
+    this.clearRunEntities();
+    this.player = createPlayer(this.world.start.x, this.world.start.y);
+    this.cam.x = this.world.start.x;
+    this.cam.y = this.world.start.y;
+    this.shakePower = 0;
+    this.cam.shakeX = 0;
+    this.cam.shakeY = 0;
+    this.hurtVignette = 0;
+    this.directorTimer = 1.4;
+    this.bossScheduleIndex = 0;
+    this.bossDefeatedCount = 0;
+    this.lastDistrictId = '';
+    this.lastDistrictCheck = 0;
+    this.currentCards = [];
+    this.summary = null;
+    this.runFinalized = false;
+    this.weather.reset();
+    this.difficulty.reset();
+    this.dirty = true;
+    this.saveTimer = 1.5;
+  }
+
+  startRun() {
+    if (this.run && this.run.mode === 'normal') this.finalizeRun(false);
+    this.run = new RunState(this.profile, 'normal');
+    this.tutorial = null;
+    this.resetGameplay();
+    this.state = 'playing';
+    this.audio.unlock();
+    this.audio.setAmbience(this.profile.settings.ambienceVolume, 0, 0);
+    this.input.clearTransient();
+    this.ui.hideTutorial();
+    this.ui.hideOverlay();
+    this.ui.showHud(true);
+    this.ui.hideBossCinematic();
+    // First infected appear just outside the opening circle, slow and sparse.
+    for (let i = 0; i < 5; i++) {
+      const pos = findSpawnPosition(this, { x: this.player.x, y: this.player.y, min: 370, max: 520 });
+      spawnEnemy(this, 'walker', pos.x, pos.y, {});
+    }
+    this.ui.updateHud(this);
+  }
+
+  startTutorial() {
+    if (this.run && this.run.mode === 'normal') this.finalizeRun(false);
+    if (this.profile.coins < 150) this.profile.coins = 150;
+    this.run = new RunState(this.profile, 'tutorial');
+    this.resetGameplay();
+    this.tutorial = createTutorialState();
+    this.state = 'playing';
+    this.audio.unlock();
+    this.input.clearTransient();
+    this.ui.hideOverlay();
+    this.ui.showHud(true);
+    this.ui.updateHud(this);
+    startTutorialStep(this, 0);
+    this.saveNow();
+  }
+
+  skipTutorial() {
+    this.profile.tutorialComplete = true;
+    this.tutorial = null;
+    this.run = null;
+    this.saveNow();
+    this.enterMenu();
+  }
+
+  finishTutorial() {
+    if (this.run?.mode === 'tutorial') {
+      this.profile.tutorialComplete = true;
+      this.saveNow();
+    }
+    this.state = 'tutorialComplete';
+    this.input.clearTransient();
+    this.ui.hideTutorial();
+    this.audio.play('victory');
+    this.ui.showTutorialComplete();
+  }
+
+  enterMenu() {
+    this.input.clearTransient();
+    this.run = null;
+    this.tutorial = null;
+    this.state = 'menu';
+    this.ui.hideHud();
+    this.ui.hideTutorial();
+    this.audio.setAmbience(this.profile.settings.ambienceVolume, 0.8, 0.1);
+    this.ui.showMenu();
+  }
+
+  showScreen(screen: 'menu' | 'loadout' | 'shop' | 'stats' | 'settings') {
+    this.input.clearTransient();
+    if (screen === 'menu') { this.enterMenu(); return; }
+    if (screen === 'shop') {
+      this.state = 'shop';
+      this.shopReturn = 'menu';
+      this.ui.hideHud();
+      this.ui.showShop(false);
+      return;
+    }
+    this.state = screen;
+    this.ui.hideHud();
+    if (screen === 'loadout') this.ui.showLoadout();
+    else if (screen === 'stats') this.ui.showStats();
+    else if (screen === 'settings') {
+      this.settingsReturn = 'menu';
+      this.ui.showSettings();
+    }
+  }
+
+  openSettings(returnState: GameState = 'menu') {
+    this.settingsReturn = returnState;
+    this.state = 'settings';
+    this.input.clearTransient();
+    this.ui.showSettings();
+  }
+
+  closeSettings() {
+    this.input.clearTransient();
+    if (this.settingsReturn === 'paused') {
+      this.state = 'paused';
+      this.ui.showPause();
+    } else if (this.settingsReturn === 'menu') {
+      this.enterMenu();
+    } else {
+      this.enterMenu();
+    }
+  }
+
+  pauseGame() {
+    if (this.state !== 'playing' || !this.run) return;
+    this.state = 'paused';
+    this.input.clearTransient();
+    this.ui.showPause();
+  }
+
+  resumeGame() {
+    if (this.state !== 'paused') return;
+    this.state = 'playing';
+    this.input.clearTransient();
+    this.ui.hideOverlay();
+  }
+
+  openShopInRun() {
+    if (this.state !== 'playing' && this.state !== 'paused') return;
+    if (!this.run) return;
+    this.state = 'shop';
+    this.shopReturn = 'run';
+    this.input.clearTransient();
+    this.ui.showShop(true);
+  }
+
+  openShopFromDeath() {
+    if (this.state !== 'dead') return;
+    this.state = 'shop';
+    this.shopReturn = 'dead';
+    this.input.clearTransient();
+    this.ui.showShop(false);
+  }
+
+  closeShop() {
+    if (this.state !== 'shop') return;
+    this.input.clearTransient();
+    this.saveNow();
+    if (this.shopReturn === 'menu') {
+      this.enterMenu();
+    } else if (this.shopReturn === 'dead') {
+      this.state = 'dead';
+      this.ui.showDeath(this.summary!, this.profile);
+    } else {
+      this.state = 'playing';
+      this.ui.hideOverlay();
+      this.ui.showHud(true);
+    }
+  }
+
+  exitToMenu() {
+    if (this.run && !this.runFinalized) this.finalizeRun(false);
+    this.run = null;
+    this.runFinalized = false;
+    this.enterMenu();
+  }
+
+  restartRun() {
+    if (this.run && !this.runFinalized) this.finalizeRun(false);
+    this.tutorial = null;
+    this.startRun();
+  }
+
+  // ─────────────── loadout / settings / shop actions ───────────────
+
+  equipFromLoadout(slot: SlotKey, weaponId: string) {
+    const def = WEAPONS[weaponId];
+    if (!def || def.slot !== slot) return;
+    if (!this.profile.unlockedWeapons.includes(weaponId)) return;
+    this.profile.loadout[slot] = weaponId;
+    this.saveNow();
+    this.audio.play('click');
+    this.ui.showLoadout();
+  }
+
+  setSetting(key: keyof Profile['settings'], value: number | boolean) {
+    const s = this.profile.settings;
+    (s as unknown as Record<string, number | boolean>)[key] = value;
+    this.applyAudioSettings();
+    this.saveNow();
+    this.ui.applySettings();
+  }
+
+  resetProgress() {
+    const keepSettings = { ...this.profile.settings };
+    this.profile = createDefaultProfile();
+    this.profile.settings = keepSettings;
+    this.saveNow();
+    this.ui.applySettings();
+    // A reset is a fresh first launch: replay the interactive tutorial.
+    this.startTutorial();
+  }
+
+  buyShopItem(id: string): boolean {
+    const item = getShopItem(id);
+    if (!item) return false;
+    // Tutorial step 5 must end with the Field Ammo Crate purchase; nothing else may spend the stipend.
+    if (this.run && this.run.mode === 'tutorial' && this.tutorial && this.tutorial.step === 5 && !this.tutorial.flags.shop && id !== 'supply:ammo_crate') {
+      this.audio.play('error');
+      this.ui.toast('Training objective: buy the Field Ammo Crate first.', 'warn');
+      return false;
+    }
+    const inRunShop = this.state === 'shop' && this.shopReturn === 'run';
+    const view = getShopView(item, this.profile, this.run, inRunShop);
+    if (view.disabled) {
+      this.audio.play('error');
+      this.ui.toast(view.reason || 'Not available', 'warn');
+      return false;
+    }
+    this.profile.coins -= view.price;
+    this.audio.unlock();
+    const run = this.run;
+    const activeRun = inRunShop && run && (run.mode === 'normal' || run.mode === 'tutorial');
+    if (item.weaponId) {
+      const def = WEAPONS[item.weaponId];
+      if (!this.profile.unlockedWeapons.includes(item.weaponId)) this.profile.unlockedWeapons.push(item.weaponId);
+      this.profile.loadout[def.slot] = item.weaponId;
+      this.audio.play('upgrade_pick');
+      if (inRunShop && run && run.mode === 'normal') {
+        run.equipWeapon(item.weaponId);
+        this.ui.toast(`${def.name} delivered and equipped in your ${def.slot} slot.`, 'good', 'check');
+      } else {
+        this.ui.toast(`Unlocked ${def.name}. Equipped in your ${def.slot} slot.`, 'good', 'check');
+      }
+    } else if (item.id === 'training:headshot') {
+      if (this.profile.headshotTraining < 10) {
+        this.profile.headshotTraining++;
+        if (run && run.mode === 'normal') run.recompute(false);
+        this.audio.play('upgrade_pick');
+        this.ui.toast(`Marksman Training rank ${this.profile.headshotTraining} — starting headshot chance ${Math.round(baseHeadshotChance(this.profile) * 100)}%.`, 'good', 'crosshair');
+      }
+    } else if (activeRun && run) {
+      run.purchases[item.id] = (run.purchases[item.id] ?? 0) + 1;
+      switch (item.id) {
+        case 'relic:lucky_coin': run.modifiers.luckyCoin++; break;
+        case 'relic:fortune_eye': run.modifiers.fortuneEye++; break;
+        case 'relic:golden_ticket': run.modifiers.goldenTicket++; break;
+        case 'relic:second_chance': run.modifiers.secondChances++; break;
+        case 'relic:collector_lens': run.modifiers.collectorLens++; break;
+        case 'relic:upgrade_scanner': run.modifiers.scanner = true; break;
+        case 'supply:primary_ammo':
+          run.primary.reserve = Math.min(run.primary.maxReserve, run.primary.reserve + Math.max(1, Math.ceil(run.primary.maxReserve * 0.5)));
+          break;
+        case 'supply:secondary_ammo':
+          run.secondary.reserve = Math.min(run.secondary.maxReserve, run.secondary.reserve + Math.max(1, Math.ceil(run.secondary.maxReserve * 0.5)));
+          break;
+        case 'supply:ammo_crate':
+          run.primary.reserve = Math.min(run.primary.maxReserve, run.primary.reserve + Math.max(1, Math.ceil(run.primary.maxReserve * 0.5)));
+          run.secondary.reserve = Math.min(run.secondary.maxReserve, run.secondary.reserve + Math.max(1, Math.ceil(run.secondary.maxReserve * 0.5)));
+          if (run.utility.charges < run.utility.maxCharges) run.utility.charges++;
+          break;
+        case 'supply:full_resupply':
+          run.primary.reserve = run.primary.maxReserve;
+          run.secondary.reserve = run.secondary.maxReserve;
+          run.utility.charges = Math.max(run.utility.charges, run.utility.maxCharges);
+          break;
+        case 'supply:med_gel':
+          run.health = Math.min(run.maxHealth, run.health + 35);
+          break;
+        case 'supply:marksman':
+          run.modifiers.marksman++;
+          run.recompute(false);
+          break;
+        case 'supply:weapon_tuning':
+          run.modifiers.weaponTuning++;
+          run.recompute(false);
+          break;
+        case 'supply:utility_charge':
+          run.utility.charges++;
+          break;
+      }
+      const w = rarityWeights(run.modifiers);
+      if (item.id.startsWith('relic:')) {
+        this.audio.play('upgrade_pick');
+        if (item.id === 'relic:upgrade_scanner') this.ui.toast('Upgrade Scanner active. Cards now show deeper analysis.', 'good', 'scanner');
+        else if (item.id === 'relic:second_chance') this.ui.toast('Second Chance token added. Reroll an upgrade pick with [R].', 'good', 'reroll');
+        else this.ui.toast(`${item.name} acquired. Current odds — Rare ${Math.round(w.rare * 100)}% · Epic ${Math.round(w.epic * 100)}% · Legendary ${Math.round(w.legendary * 100)}% · Mythic ${Math.round(w.mythic * 100)}%.`, 'good', 'sparkle');
+      } else {
+        this.audio.play(item.id === 'supply:med_gel' ? 'health' : 'ammo');
+        this.ui.toast(`${item.name} delivered to this run.`, 'good', 'check');
+      }
+      if (run.mode === 'tutorial') onTutorialPurchase(this, item.id);
+    } else {
+      // Should not happen (view disables non-run items without a run), but refund safely.
+      this.profile.coins += view.price;
+      this.audio.play('error');
+      this.ui.toast('That item is only available during an active run.', 'warn');
+      return false;
+    }
+    this.dirty = true;
+    this.saveTimer = 0.2;
+    this.saveNow();
+    this.ui.showShop(inRunShop);
+    return true;
+  }
+
+  rerollUpgrade() {
+    if (this.state !== 'upgrade' || !this.run) return;
+    if (this.run.modifiers.secondChances <= 0) {
+      this.audio.play('error');
+      return;
+    }
+    this.run.modifiers.secondChances--;
+    this.currentCards = this.rollCards();
+    this.audio.play('click');
+    this.ui.showUpgrade(this.currentCards, this.run.modifiers.secondChances, this.run.modifiers.scanner);
+  }
+
+  private rollCards(): UpgradeCard[] {
+    const run = this.run!;
+    return rollUpgradeCards({ modifiers: run.modifiers, stats: run.stats, preview: run.previewCtx(), stacks: run.stacks });
+  }
+
+  private openUpgradeSelection() {
+    if (!this.run) return;
+    this.state = 'upgrade';
+    this.input.clearTransient();
+    this.currentCards = this.rollCards();
+    this.audio.play('upgrade_ready');
+    this.ui.showUpgrade(this.currentCards, this.run.modifiers.secondChances, this.run.modifiers.scanner);
+  }
+
+  selectUpgrade(index: number) {
+    if (this.state !== 'upgrade' || !this.run) return;
+    const card = this.currentCards[index];
+    if (!card) return;
+    const run = this.run;
+    run.takeUpgrade(card);
+    run.pendingUpgrades = Math.max(0, run.pendingUpgrades - 1);
+    this.audio.play('upgrade_pick');
+    this.addFloat(this.player.x, this.player.y - 50, card.name.toUpperCase(), '#ffe38a', 15, true);
+    this.spawnBurst(this.player.x, this.player.y, 14, '#ffe38a', 160, 0.6, 'spark');
+    if (run.mode === 'tutorial' && this.tutorial && this.tutorial.step === 4) {
+      this.state = 'playing';
+      this.input.clearTransient();
+      this.ui.hideOverlay();
+      onTutorialUpgradeSelected(this);
+      return;
+    }
+    if (run.pendingUpgrades > 0) {
+      this.currentCards = this.rollCards();
+      this.audio.play('upgrade_ready');
+      this.input.clearTransient();
+      this.ui.showUpgrade(this.currentCards, run.modifiers.secondChances, run.modifiers.scanner);
+      return;
+    }
+    this.state = 'playing';
+    this.input.clearTransient();
+    this.ui.hideOverlay();
+    this.ui.toast(`Installed: ${card.name} — ${card.effect}`, 'good', card.icon);
+  }
+
+  // ─────────────── run summary / death ───────────────
+
+  finalizeRun(died: boolean): RunSummary {
+    if (this.summary && this.runFinalized) return this.summary;
+    const run = this.run;
+    this.runFinalized = true;
+    if (!run) {
+      const empty: RunSummary = {
+        mode: 'normal', time: 0, kills: 0, headshots: 0, coinsEarned: 0, charmsCollected: 0, bossesDefeated: [], bossNames: [],
+        upgrades: [], newBest: false, bestTime: this.profile.stats.bestTime, damageDealt: 0, damageTaken: 0, level: 0, survivedTutorial: false,
+      };
+      this.summary = empty;
+      return empty;
+    }
+    const bosses = run.bossKills.slice();
+    const isTutorial = run.mode === 'tutorial';
+    let newBest = false;
+    if (!isTutorial) {
+      const st = this.profile.stats;
+      st.runs++;
+      if (died) st.deaths++;
+      if (run.elapsed > st.bestTime) { st.bestTime = run.elapsed; newBest = true; }
+      st.totalKills += run.kills;
+      st.totalCoinsEarned += run.coinsEarned;
+      st.totalCharms += Math.floor(run.charmsCollected);
+      st.bossesDefeated += bosses.length;
+      for (const b of bosses) st.bossKills[b] = (st.bossKills[b] ?? 0) + 1;
+      st.headshots += run.headshots;
+      st.upgradesPicked += run.upgradeHistory.length;
+    }
+    const summary: RunSummary = {
+      mode: run.mode,
+      time: run.elapsed,
+      kills: run.kills,
+      headshots: run.headshots,
+      coinsEarned: run.coinsEarned,
+      charmsCollected: Math.floor(run.charmsCollected),
+      bossesDefeated: bosses,
+      bossNames: bosses.map((b) => BOSS_DEFS[b].name),
+      upgrades: run.summaryUpgrades(),
+      newBest: newBest && run.elapsed > 15,
+      bestTime: this.profile.stats.bestTime,
+      damageDealt: Math.round(run.damageDealt),
+      damageTaken: Math.round(run.damageTaken),
+      level: run.charmLevel,
+      survivedTutorial: run.mode === 'tutorial' && this.state === 'tutorialComplete',
+    };
+    this.summary = summary;
+    this.saveNow();
+    return summary;
+  }
+
+  onPlayerDeath() {
+    if (this.state === 'dead') return;
+    const run = this.run;
+    if (run) run.kills = run.kills;
+    this.audio.play('death');
+    this.finalizeRun(true);
+    this.state = 'dead';
+    this.input.clearTransient();
+    this.ui.hideTutorial();
+    this.audio.setAmbience(this.profile.settings.ambienceVolume, 0.15, 0.3);
+    this.ui.showDeath(this.summary!, this.profile);
+  }
+
+  // ─────────────── callbacks from combat / bosses ───────────────
+
+  onEnemyKilled(e: Enemy, headshot: boolean) {
+    void headshot;
+    if (this.run?.mode === 'tutorial' && this.tutorial) {
+      // Tutorial kills are evaluated by checking remaining spawned enemies.
+      this.spawnBurst(e.x, e.y, 4, '#ffe38a', 100, 0.3, 'spark');
+    }
+  }
+
+  onTutorialPickup(kind: string) {
+    onTutorialPickup(this, kind);
+  }
+
+  onBossPhase(e: Enemy, phase: number) {
+    const b = e.boss!;
+    this.audio.play('boss_roar');
+    this.addShake(9);
+    this.spawnShockwave(e.x, e.y, e.radius, e.radius * 3.0, 0.7, b.def.accent, 6);
+    this.spawnBurst(e.x, e.y, 26, b.def.accent, 330, 0.8, 'flame');
+    this.addFloat(e.x, e.y - e.radius - 34, `PHASE ${phase}`, b.def.glow, 20, true);
+    // Clear nearby hostile bullets so the phase shift is a fair breather.
+    const keep: EnemyProjectile[] = [];
+    for (const q of this.enemyProjectiles) {
+      if (dist(q.x, q.y, e.x, e.y) < e.radius + 150) {
+        this.spawnBurst(q.x, q.y, 3, q.color, 90, 0.3, 'spark');
+      } else keep.push(q);
+    }
+    this.enemyProjectiles = keep;
+    this.ui.toast(`${b.def.name} enters PHASE ${phase} — ${b.def.abilityName}`, 'danger', 'skull');
+  }
+
+  onBossDefeated(e: Enemy, headshot: boolean) {
+    void headshot;
+    const b = e.boss!;
+    this.bossDefeatedCount++;
+    // Unique boss boon (once per run per boss)
+    const run = this.run;
+    let boonGained = '';
+    if (run && !run.modifiers.bossBoons.includes(b.id)) {
+      run.modifiers.bossBoons.push(b.id);
+      if (b.id === 'origin') run.modifiers.secondChances += 1;
+      run.recompute(false);
+      if (b.id === 'colossus') run.health = Math.min(run.maxHealth, run.health + 30);
+      boonGained = b.def.boon;
+    }
+    const rewards = spawnBossRewards(this, e);
+    this.audio.play('victory');
+    this.addFloat(e.x, e.y - e.radius - 48, 'BOSS DEFEATED', '#ffe38a', 26, true);
+    const sub = `${rewards.charms} GOLDEN CHARMS  ·  ${rewards.coins} COINS  ·  ${boonGained || 'SUPPLY CACHE'}`;
+    this.ui.announce('BOSS DEFEATED', b.def.name, sub, 'gold', 3.8);
+    if (boonGained) this.ui.toast(`Unique boss boon acquired — ${boonGained}`, 'gold', 'crown');
+    this.markDirty();
+  }
+
+  // ─────────────── spawning director ───────────────
+
+  private spawnDraftEnemy() {
+    const diff = this.difficulty.current;
+    let kind = pickWeighted(diff.weights);
+    if (Math.random() < diff.eliteChance) kind = 'elite';
+    const pos = findSpawnPosition(this);
+    const e = spawnEnemy(this, kind, pos.x, pos.y, {});
+    if (kind === 'elite') e.spawnGrace = 0.6;
+  }
+
+  private spawnBossEncounter(bossId: BossId, cycle: number) {
+    const d = BOSS_DEFS[bossId];
+    const near = findSpawnPosition(this, { x: this.player.x, y: this.player.y, min: 390, max: 470 });
+    const boss = spawnBossEnemy(this, bossId, near.x, near.y, cycle);
+    this.spawnPortalFx(boss.x, boss.y, d.accent);
+    this.spawnShockwave(boss.x, boss.y, 30, boss.radius * 3.4, 0.9, d.accent, 6);
+    this.spawnBurst(boss.x, boss.y, 36, d.accent, 360, 0.9, 'flame');
+    this.spawnDust(boss.x, boss.y, 16, 'rgba(160,150,140,0.5)');
+    this.addShake(10);
+    this.audio.play('boss_arrive');
+    window.setTimeout(() => { if (this.run && !boss.dead) this.audio.play('boss_roar'); }, 420);
+    this.ui.announce(d.title, d.name, `${d.subtitle}  ·  ${d.abilityName}`, 'boss', 3.6);
+    this.markDirty();
+  }
+
+  private updateDirector(dt: number) {
+    const run = this.run!;
+    const diff = this.difficulty.current;
+    this.directorTimer -= dt;
+    if (this.directorTimer <= 0) {
+      this.directorTimer = diff.spawnInterval * rand(0.82, 1.18);
+      if (this.directorTimer < 0.05) this.directorTimer = diff.spawnInterval;
+      const alive = this.enemies.reduce((a, e) => a + (e.dead ? 0 : 1), 0);
+      if (alive < diff.maxEnemies) {
+        let count = 1;
+        if (Math.random() < (diff.packBonus >= 1 ? 0.4 : 0.1)) count++;
+        if (diff.packBonus >= 2 && Math.random() < 0.32) count++;
+        count = Math.min(count, diff.maxEnemies - alive);
+        const firstPos = findSpawnPosition(this);
+        for (let i = 0; i < count; i++) {
+          if (i === 0) {
+            this.spawnDraftEnemy();
+          } else {
+            const near = findSpawnPosition(this, { x: firstPos.x, y: firstPos.y, min: 30, max: 100 });
+            const diff2 = this.difficulty.current;
+            let kind = pickWeighted(diff2.weights);
+            if (Math.random() < diff2.eliteChance) kind = 'elite';
+            spawnEnemy(this, kind, near.x, near.y, { summoned: true });
+          }
+        }
+      }
+    }
+    // Boss schedule (waits if a boss is still alive)
+    const entry = bossEntryAt(this.bossScheduleIndex);
+    if (run.elapsed >= entry.time && !currentBoss(this)) {
+      this.bossScheduleIndex++;
+      this.spawnBossEncounter(entry.boss, entry.cycle);
+    }
+  }
+
+  private updateCameraFollow(dt: number) {
+    const p = this.player;
+    const cam = this.cam;
+    const follow = 1 - Math.exp(-6.5 * dt);
+    cam.x += (p.x - cam.x) * follow;
+    cam.y += (p.y - cam.y) * follow;
+    const hw = cam.viewW / 2;
+    const hh = cam.viewH / 2;
+    cam.x = clamp(cam.x, Math.min(hw, this.world.w / 2), Math.max(this.world.w - hw, this.world.w / 2));
+    cam.y = clamp(cam.y, Math.min(hh, this.world.h / 2), Math.max(this.world.h - hh, this.world.h / 2));
+    if (this.shakePower > 0.05) {
+      const ang = rand(0, TAU);
+      cam.shakeX = Math.cos(ang) * this.shakePower;
+      cam.shakeY = Math.sin(ang) * this.shakePower;
+      this.shakePower *= Math.exp(-9 * dt);
+    } else {
+      this.shakePower = 0;
+      cam.shakeX = 0;
+      cam.shakeY = 0;
+    }
+  }
+
+  private updateAreaCallout(dt: number) {
+    this.lastDistrictCheck -= dt;
+    if (this.lastDistrictCheck > 0) return;
+    this.lastDistrictCheck = 0.35;
+    if (!this.run || this.run.mode !== 'normal') return;
+    // Do not overwrite a boss intro, defeat banner or any other announcement; retry after it ends.
+    if (this.ui.isBannerActive()) return;
+    if (this.enemies.some((e) => e.boss && !e.dead)) return;
+    const d = districtAt(this.world, this.player.x, this.player.y);
+    if (d.id !== this.lastDistrictId) {
+      const first = this.lastDistrictId === '';
+      this.lastDistrictId = d.id;
+      if (!first && this.run.elapsed > 3) {
+        this.ui.announce('NOW ENTERING', d.name, d.subtitle, 'area', 2.3);
+      }
+    }
+  }
+
+  // ─────────────── main loop ───────────────
+
+  private loop(ts: number) {
+    const dt = Math.min(0.045, Math.max(0.001, (ts - this.lastTs) / 1000));
+    this.lastTs = ts;
+    this.lastDt = dt;
+    this.time += dt;
+
+    if (this.state === 'playing') {
+      this.updatePlaying(dt);
+    } else if (!this.isGameplayVisible()) {
+      this.updateBackdrop(dt);
+    }
+    this.handleGlobalKeys();
+
+    if (this.dirty) {
+      this.saveTimer -= dt;
+      if (this.saveTimer <= 0) {
+        this.saveNow();
+        this.saveTimer = 2.5;
+      }
+    }
+    if (this.run) this.ui.updateHud(this);
+    this.render(dt);
+    this.input.endFrame();
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  private updatePlaying(dt: number) {
+    const run = this.run;
+    if (!run) return;
+    this.messageCooldown = Math.max(0, this.messageCooldown - dt);
+    run.elapsed += dt;
+    this.difficulty.update(dt, run.elapsed);
+    const struck = this.weather.update(dt);
+    if (struck) this.audio.play('thunder');
+    this.audio.setAmbience(this.profile.settings.ambienceVolume, this.weather.params.rain, this.weather.params.fog);
+
+    updatePlayer(this, dt);
+    if (run.mode === 'normal') this.updateDirector(dt);
+    updateWeapons(this, dt);
+    updateDrone(this, dt);
+    this.flow.update(this.player.x, this.player.y);
+    const boss = currentBoss(this);
+    if (boss) this.bossFlow.update(this.player.x, this.player.y);
+    updateEnemies(this, dt);
+    if (this.state !== 'playing') return;
+    updateProjectiles(this, dt);
+    if (this.state !== 'playing') return;
+    updatePickups(this, dt);
+    if (this.state !== 'playing') return;
+    updateWorldFx(this, dt);
+    if (run.mode === 'tutorial') updateTutorial(this, dt);
+    if (this.state !== 'playing') return;
+    this.updateAreaCallout(dt);
+    this.updateCameraFollow(dt);
+    this.hurtVignette = Math.max(0, this.hurtVignette - dt * 1.8);
+    if (this.hurtVignette > 0.95) this.hurtVignette = 0.95;
+    if (run.pendingUpgrades > 0) {
+      this.openUpgradeSelection();
+    }
+    if (this.profile.coins < 0) this.profile.coins = 0;
+    void this.difficulty.displayLabel();
+  }
+
+  private updateBackdrop(dt: number) {
+    const struck = this.menuWeather.update(dt);
+    if (struck) {
+      // Only play thunder when the audio context is already unlocked.
+      if (this.audio.unlocked) this.audio.play('thunder');
+    }
+    this.menuCamX = 1120 + Math.sin(this.time * 0.045) * 110;
+    this.menuCamY = 1050 + Math.cos(this.time * 0.037) * 44;
+  }
+
+  private handleGlobalKeys() {
+    const inp = this.input;
+    switch (this.state) {
+      case 'playing':
+        if (inp.consume('Escape') || inp.consume('KeyP')) this.pauseGame();
+        else if (inp.consume('KeyB')) this.openShopInRun();
+        break;
+      case 'paused':
+        if (inp.consume('Escape') || inp.consume('KeyP')) this.resumeGame();
+        else if (inp.consume('KeyB')) this.openShopInRun();
+        break;
+      case 'upgrade':
+        if (inp.consume('Digit1') || inp.consume('Numpad1')) this.selectUpgrade(0);
+        else if (inp.consume('Digit2') || inp.consume('Numpad2')) this.selectUpgrade(1);
+        else if (inp.consume('Digit3') || inp.consume('Numpad3')) this.selectUpgrade(2);
+        else if (inp.consume('KeyR')) this.rerollUpgrade();
+        break;
+      case 'shop':
+        if (inp.consume('Escape') || inp.consume('KeyB')) this.closeShop();
+        break;
+      case 'settings':
+        if (inp.consume('Escape')) this.closeSettings();
+        break;
+      case 'loadout':
+      case 'stats':
+        if (inp.consume('Escape')) this.enterMenu();
+        break;
+      case 'tutorialComplete':
+        if (inp.consume('Enter')) this.startRun();
+        break;
+      case 'dead':
+        if (inp.consume('Enter')) this.restartRun();
+        break;
+      default:
+        break;
+    }
+  }
+
+  isGameplayVisible(): boolean {
+    if (!this.run) return false;
+    if (this.state === 'settings') return this.settingsReturn !== 'menu';
+    return this.state === 'playing' || this.state === 'paused' || this.state === 'upgrade' || this.state === 'dead' || this.state === 'tutorialComplete' || (this.state === 'shop' && this.shopReturn !== 'menu');
+  }
+
+  // ─────────────── rendering ───────────────
+
+  private render(dt: number) {
+    const ctx = this.ctx;
+    const w = this.screenW;
+    const h = this.screenH;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (this.isGameplayVisible() && this.run) {
+      this.renderGameplay(ctx, dt);
+    } else {
+      this.renderMenuBackdrop(ctx, dt);
+    }
+  }
+
+  private renderGameplay(ctx: CanvasRenderingContext2D, dt: number) {
+    const run = this.run!;
+    const cam = this.cam;
+    const w = this.screenW;
+    const h = this.screenH;
+    const time = this.time;
+
+    ctx.save();
+    ctx.translate(w / 2 + cam.shakeX, h / 2 + cam.shakeY);
+    ctx.scale(cam.zoom, cam.zoom);
+    ctx.translate(-cam.x, -cam.y);
+
+    drawWorldBase(ctx, this.world, this.bgCanvas, this.weather, cam, time);
+    drawGroundFx(ctx, this, time);
+    drawCorpses(ctx, this, time);
+    drawPickups(ctx, this, time);
+    drawEnemies(ctx, this, time);
+    if (this.player.alive || this.state === 'dead') drawPlayer(ctx, this, time);
+    drawProjectilesAndEnemies(ctx, this, time);
+    drawTopFx(ctx, this, time);
+    if (run.mode === 'tutorial' && this.tutorial) this.drawTutorialBeacon(ctx, time);
+    ctx.restore();
+
+    // Screen-space lighting
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const dynamicLights: DynamicLight[] = collectDynamicLights(this) as DynamicLight[];
+    // Slight low-health pulsing light
+    const lowHp = run.health / run.maxHealth < 0.35 && this.player.alive;
+    const flash = this.weather.lightningFlash;
+    renderLighting(ctx, {
+      world: this.world, weather: this.weather, playerX: this.player.x, playerY: this.player.y, aimAngle: this.player.aimAngle,
+      flashlightRange: run.currentGun === 'primary' ? run.guns!.primary.range : run.guns!.secondary.range,
+      dynamicLights, cam, screenW: w, screenH: h, time,
+    });
+    if (lowHp) {
+      const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25, w / 2, h / 2, Math.max(w, h) * 0.68);
+      g.addColorStop(0, 'rgba(160,20,24,0)');
+      g.addColorStop(1, `rgba(160,20,24,${0.2 + 0.1 * Math.sin(time * 6)})`);
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    }
+    // Weather particles, rain, fog, lightning (screen space)
+    const overlayDt = this.state === 'playing' ? dt : 0;
+    this.weather.renderOverlay(ctx, w, h, overlayDt, time, cam.x, cam.y);
+    // Flash brightening during lightning
+    if (flash > 0.02) {
+      ctx.save(); ctx.globalCompositeOperation = 'screen';
+      ctx.fillStyle = `rgba(205,225,255,${flash * 0.1})`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
+    this.drawVignette(ctx, w, h);
+    if (this.hurtVignette > 0.01) {
+      const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.18, w / 2, h / 2, Math.max(w, h) * 0.7);
+      g.addColorStop(0, 'rgba(200,20,24,0)');
+      g.addColorStop(0.65, `rgba(200,20,24,${this.hurtVignette * 0.28})`);
+      g.addColorStop(1, `rgba(230,30,30,${this.hurtVignette * 0.62})`);
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  private drawVignette(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.36, w / 2, h / 2, Math.max(w, h) * 0.72);
+    g.addColorStop(0, 'rgba(0,0,0,0)');
+    g.addColorStop(0.7, 'rgba(2,4,8,0.28)');
+    g.addColorStop(1, 'rgba(1,3,6,0.68)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  private drawTutorialBeacon(ctx: CanvasRenderingContext2D, time: number) {
+    const tut = this.tutorial!;
+    if (tut.beacon.active) {
+      const b = tut.beacon;
+      const pulse = 0.5 + 0.5 * Math.sin(time * 5);
+      ctx.save();
+      ctx.strokeStyle = `rgba(120,225,255,${0.5 + pulse * 0.4})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(b.x, b.y, 34 + pulse * 8, 0, TAU); ctx.stroke();
+      ctx.strokeStyle = 'rgba(120,225,255,0.3)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(b.x, b.y, 20 + pulse * 5, 0, TAU); ctx.stroke();
+      const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, 46);
+      g.addColorStop(0, 'rgba(120,225,255,0.28)'); g.addColorStop(1, 'rgba(120,225,255,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(b.x, b.y, 46, 0, TAU); ctx.fill();
+      // arrow from player
+      const p = this.player;
+      const a = Math.atan2(b.y - p.y, b.x - p.x);
+      const d = Math.hypot(b.x - p.x, b.y - p.y);
+      if (d > 70) {
+        const ax = p.x + Math.cos(a) * 54, ay = p.y + Math.sin(a) * 54;
+        ctx.translate(ax, ay); ctx.rotate(a);
+        ctx.fillStyle = `rgba(120,225,255,${0.6 + pulse * 0.3})`;
+        ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(-6, -9); ctx.lineTo(-2, 0); ctx.lineTo(-6, 9); ctx.closePath(); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderMenuBackdrop(ctx: CanvasRenderingContext2D, dt: number) {
+    void dt;
+    const w = this.screenW;
+    const h = this.screenH;
+    const zoom = clamp(Math.min(w / 1280, h / 800), 0.72, 1.38);
+    const cam = { ...this.cam, x: this.menuCamX, y: this.menuCamY, zoom, shakeX: 0, shakeY: 0, viewW: w / zoom, viewH: h / zoom };
+    const time = this.time;
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-cam.x, -cam.y);
+    drawWorldBase(ctx, this.world, this.bgCanvas, this.menuWeather, cam, time);
+    // warm flare & drifting embers in the background scene
+    ctx.globalCompositeOperation = 'lighter';
+    const gl = ctx.createRadialGradient(cam.x + 150, cam.y + 50, 0, cam.x + 150, cam.y + 50, 380);
+    gl.addColorStop(0, 'rgba(255,150,80,0.10)');
+    gl.addColorStop(1, 'rgba(255,150,80,0)');
+    ctx.fillStyle = gl;
+    ctx.fillRect(cam.x - 500, cam.y - 500, 1300, 1100);
+    ctx.restore();
+
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const dyn: DynamicLight[] = [
+      { x: cam.x + 160, y: cam.y + 30, radius: 380, color: '#ff9d5c', strength: 0.65 },
+      { x: cam.x - 120, y: cam.y + 150, radius: 250, color: '#ff5e4a', strength: 0.4 },
+    ];
+    renderLighting(ctx, {
+      world: this.world, weather: this.menuWeather, playerX: cam.x + 150, playerY: cam.y + 40, aimAngle: 2.5, flashlightRange: 460,
+      dynamicLights: dyn, cam, screenW: w, screenH: h, time,
+    });
+    this.menuWeather.renderOverlay(ctx, w, h, this.lastDt, time, cam.x, cam.y);
+    this.drawVignette(ctx, w, h);
+    // Left-side dark gradient so menu text stays readable
+    const lg = ctx.createLinearGradient(0, 0, w, 0);
+    lg.addColorStop(0, 'rgba(5,8,13,0.94)');
+    lg.addColorStop(0.34, 'rgba(5,8,13,0.78)');
+    lg.addColorStop(0.62, 'rgba(5,8,13,0.28)');
+    lg.addColorStop(1, 'rgba(5,8,13,0.48)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(0, 0, w, h);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+}
+
+/** Small drawing helper for projectiles, kept here so combat stays logic-only. */
+function drawProjectilesAndEnemies(ctx: CanvasRenderingContext2D, game: Game, time: number) {
+  // Player projectiles
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const q of game.projectiles) {
+    // trail
+    if (q.trail.length > 1) {
+      ctx.strokeStyle = q.color;
+      ctx.lineCap = 'round';
+      for (let i = 1; i < q.trail.length; i++) {
+        const a = (i / q.trail.length) * 0.5;
+        ctx.globalAlpha = a;
+        ctx.lineWidth = (q.kind === 'bolt' ? 3 : 2.5) * (i / q.trail.length);
+        ctx.beginPath(); ctx.moveTo(q.trail[i - 1].x, q.trail[i - 1].y); ctx.lineTo(q.trail[i].x, q.trail[i].y); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+    const ang = Math.atan2(q.vy, q.vx);
+    const len = q.kind === 'bolt' ? 20 : q.kind === 'heavy' ? 13 : q.isRing ? 10 : 12;
+    ctx.strokeStyle = q.color;
+    ctx.lineWidth = q.kind === 'bolt' ? 3.2 : q.kind === 'heavy' ? 4.4 : q.isRing ? 3.6 : 2.8;
+    ctx.shadowColor = q.color; ctx.shadowBlur = q.isRing ? 12 : 8;
+    ctx.beginPath();
+    ctx.moveTo(q.x - Math.cos(ang) * len, q.y - Math.sin(ang) * len);
+    ctx.lineTo(q.x, q.y);
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(q.x, q.y, q.radius * 0.62, 0, TAU); ctx.fill();
+    if (q.kind === 'shock' || q.kind === 'drone') {
+      ctx.strokeStyle = 'rgba(180,245,255,0.8)'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(q.x - 8, q.y - 5); ctx.lineTo(q.x - 2, q.y + 3); ctx.lineTo(q.x + 4, q.y - 3); ctx.lineTo(q.x + 9, q.y + 4); ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // Enemy projectiles
+  for (const q of game.enemyProjectiles) {
+    // trail
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 1; i < q.trail.length; i++) {
+      const a = (i / q.trail.length) * 0.35;
+      ctx.strokeStyle = q.color; ctx.globalAlpha = a; ctx.lineWidth = q.radius * 1.15 * (i / q.trail.length);
+      ctx.beginPath(); ctx.moveTo(q.trail[i - 1].x, q.trail[i - 1].y); ctx.lineTo(q.trail[i].x, q.trail[i].y); ctx.stroke();
+    }
+    ctx.restore();
+    ctx.save();
+    ctx.translate(q.x, q.y);
+    ctx.rotate(q.rot);
+    ctx.shadowColor = q.color; ctx.shadowBlur = 12;
+    if (q.kind === 'acid') {
+      ctx.fillStyle = '#c9ff6e';
+      ctx.beginPath(); ctx.ellipse(0, 0, q.radius, q.radius * 0.82, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.beginPath(); ctx.arc(-2.5, -2.5, q.radius * 0.3, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgba(180,255,90,0.6)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(-6, 0, q.radius + 2, 0, TAU); ctx.stroke();
+    } else if (q.kind === 'bone') {
+      ctx.fillStyle = '#f1d9a8';
+      ctx.beginPath(); ctx.roundRect(-11, -2.5, 22, 5, 2.5); ctx.fill();
+      ctx.beginPath(); ctx.arc(-10, -3, 3.4, 0, TAU); ctx.arc(-10, 3, 3.4, 0, TAU); ctx.arc(10, -3, 3.4, 0, TAU); ctx.arc(10, 3, 3.4, 0, TAU); ctx.fill();
+    } else {
+      const col = q.kind === 'orb' ? '#ff8a6b' : '#ffe39a';
+      const g = ctx.createRadialGradient(0, 0, 1, 0, 0, q.radius + 3);
+      g.addColorStop(0, '#ffffff'); g.addColorStop(0.45, q.color || col); g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(0, 0, q.radius + 3, 0, TAU); ctx.fill();
+      ctx.strokeStyle = col; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(0, 0, q.radius, 0, TAU); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  void time;
+}
+

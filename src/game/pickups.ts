@@ -1,0 +1,399 @@
+import { clamp, dist, rand, randInt, TAU, rgba } from '../core/utils';
+import type { Enemy, Pickup, PickupKind } from './entities';
+import type { Game } from './Game';
+import { CHARM_POINTS } from './run';
+
+/**
+ * Drop balance table. Tune these values freely:
+ * - ammoChance / healthChance are per enemy kind (0..1)
+ * - pickup fractions are relative to reserve capacity / max health
+ */
+export const DROP_CONFIG = {
+  globalScale: 1,
+  ammoPickupFraction: 0.28,
+  secondaryAmmoFraction: 0.28,
+  healthPickupFraction: 0.25,
+  coinLife: 46,
+  charmLife: 52,
+  supplyLife: 50,
+  magnetRadius: 150,
+  /** Coins and charms drift toward the survivor from farther away so ranged kills still reward the player. */
+  lootDriftRadius: 620,
+  supplyDriftRadius: 360,
+  ammoChance: {
+    walker: 0.10, runner: 0.085, spitter: 0.14, brute: 0.26, screamer: 0.14, elite: 0.40, egg: 0, boss: 1,
+  } as Record<string, number>,
+  healthChance: {
+    walker: 0.025, runner: 0.02, spitter: 0.035, brute: 0.085, screamer: 0.035, elite: 0.16, egg: 0, boss: 1,
+  } as Record<string, number>,
+};
+
+const charmValueOf = (kind: PickupKind) => (kind === 'charm_green' ? CHARM_POINTS.green : kind === 'charm_red' ? CHARM_POINTS.red : CHARM_POINTS.gold);
+
+export const spawnPickupAt = (game: Game, kind: PickupKind, x: number, y: number, value: number, scatter = true, lifeOverride?: number) => {
+  const lifetime = lifeOverride ?? (kind === 'coin' ? DROP_CONFIG.coinLife : kind.startsWith('charm') ? DROP_CONFIG.charmLife : DROP_CONFIG.supplyLife);
+  const a = rand(0, TAU);
+  const sp = scatter ? rand(30, 110) : 0;
+  const textual =
+    kind === 'coin' ? `+${value} COIN${value > 1 ? 'S' : ''}` :
+    kind === 'ammo' ? 'AMMO' : kind === 'health' ? 'MEDKIT' :
+    kind === 'charm_green' ? 'GREEN CHARM' : kind === 'charm_red' ? 'RED CHARM' : 'GOLDEN CHARM';
+  const pick: Pickup = {
+    id: game.nextId(), kind, x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, value, age: 0, lifetime, magnet: false,
+    seed: rand(0, 1000), collected: false, textual,
+  };
+  game.pickups.push(pick);
+  return pick;
+};
+
+export const spawnDrops = (game: Game, e: Enemy, headshot: boolean) => {
+  const run = game.run;
+  if (!run) return;
+  if (e.kind === 'egg') return;
+  if (run.mode === 'tutorial') return;
+  const p = game.player;
+  // make drops pop slightly toward the player so they are easy to notice
+  const toward = Math.atan2(p.y - e.y, p.x - e.x);
+
+  // Coins (always dropped)
+  const totalCoins = randInt(e.coinMin, e.coinMax);
+  const parts = clamp(Math.round(totalCoins / randInt(3, 5)), 1, 5);
+  let remaining = totalCoins;
+  for (let i = 0; i < parts; i++) {
+    const val = i === parts - 1 ? remaining : Math.max(1, Math.round(totalCoins / parts));
+    remaining -= val;
+    const pk = spawnPickupAt(game, 'coin', e.x + rand(-10, 10), e.y + rand(-10, 10), Math.max(1, val));
+    pk.vx += Math.cos(toward + rand(-0.5, 0.5)) * rand(40, 120);
+    pk.vy += Math.sin(toward + rand(-0.5, 0.5)) * rand(40, 120);
+  }
+
+  // Charms
+  for (let i = 0; i < e.charmDrops; i++) {
+    const kind: PickupKind = e.charmType === 'green' ? 'charm_green' : e.charmType === 'red' ? 'charm_red' : 'charm_gold';
+    const pk = spawnPickupAt(game, kind, e.x + rand(-14, 14), e.y + rand(-14, 14), charmValueOf(kind));
+    pk.vx += Math.cos(toward + rand(-0.9, 0.9)) * rand(60, 150);
+    pk.vy += Math.sin(toward + rand(-0.9, 0.9)) * rand(60, 150);
+  }
+
+  const scale = DROP_CONFIG.globalScale;
+  const ammoChance = (DROP_CONFIG.ammoChance[e.kind] ?? 0.06) * scale;
+  if (Math.random() < ammoChance) {
+    const pk = spawnPickupAt(game, 'ammo', e.x + rand(-8, 8), e.y + rand(-8, 8), 1);
+    pk.vx += Math.cos(toward) * 80; pk.vy += Math.sin(toward) * 80;
+  }
+  const healthChance = (DROP_CONFIG.healthChance[e.kind] ?? 0.02) * scale;
+  if (Math.random() < healthChance) {
+    const pk = spawnPickupAt(game, 'health', e.x + rand(-8, 8), e.y + rand(-8, 8), 1);
+    pk.vx += Math.cos(toward) * 70; pk.vy += Math.sin(toward) * 70;
+  }
+  void headshot;
+};
+
+export const spawnBossRewards = (game: Game, e: Enemy) => {
+  const x = e.x;
+  const y = e.y;
+  // 5–7 golden charms (count rolled when the boss spawned)
+  const charms = clamp(e.charmDrops, 5, 7);
+  for (let i = 0; i < charms; i++) {
+    const a = (i / charms) * TAU + rand(-0.3, 0.3);
+    const pk = spawnPickupAt(game, 'charm_gold', x + Math.cos(a) * 36, y + Math.sin(a) * 36, charmValueOf('charm_gold'), false);
+    pk.vx = Math.cos(a) * 130; pk.vy = Math.sin(a) * 130;
+  }
+  // Coin burst
+  const totalCoins = randInt(e.coinMin, e.coinMax);
+  const coins = 8;
+  let remaining = totalCoins;
+  for (let i = 0; i < coins; i++) {
+    const val = i === coins - 1 ? remaining : Math.round(totalCoins / coins) + randInt(-8, 8);
+    remaining -= val;
+    const a = (i / coins) * TAU + rand(-0.2, 0.2);
+    const pk = spawnPickupAt(game, 'coin', x + Math.cos(a) * 26, y + Math.sin(a) * 26, Math.max(1, val), false);
+    pk.vx = Math.cos(a) * 190; pk.vy = Math.sin(a) * 190;
+  }
+  // Guaranteed supply cache: ammo + medkit
+  const ammo = spawnPickupAt(game, 'ammo', x - 26, y + 18, 1, false);
+  ammo.vx = -90; ammo.vy = 60;
+  const heal = spawnPickupAt(game, 'health', x + 28, y + 16, 1, false);
+  heal.vx = 90; heal.vy = 60;
+  return { coins: totalCoins, charms };
+};
+
+const canCollect = (game: Game, pk: Pickup): boolean => {
+  const run = game.run!;
+  if (pk.kind === 'health') return run.health < run.maxHealth - 0.5;
+  if (pk.kind === 'ammo') return run.primary.reserve < run.primary.maxReserve || run.secondary.reserve < run.secondary.maxReserve;
+  return true;
+};
+
+const collect = (game: Game, pk: Pickup) => {
+  const run = game.run!;
+  const p = game.player;
+  switch (pk.kind) {
+    case 'coin': {
+      run.addCoins(pk.value);
+      game.markDirty();
+      game.audio.play('coin');
+      game.addFloat(p.x + rand(-10, 10), p.y - 36, `+${pk.value}`, '#ffd76a', 13, false);
+      game.spawnBurst(p.x, p.y - 4, 3, '#ffd76a', 80, 0.3, 'spark');
+      break;
+    }
+    case 'charm_green':
+    case 'charm_red':
+    case 'charm_gold': {
+      const points = pk.value;
+      const before = run.charmProgress;
+      const leveled = run.addCharmPoints(points);
+      const color = pk.kind === 'charm_green' ? '#69f09a' : pk.kind === 'charm_red' ? '#ff6870' : '#ffd45a';
+      const shownGain = Math.max(1, Math.round((run.charmProgress - before + (leveled > 0 ? 1 : 0)) * 10) / 10);
+      void shownGain;
+      game.audio.play('charm');
+      game.addFloat(p.x + rand(-10, 10), p.y - 42, pk.kind === 'charm_green' ? '+1 GREEN CHARM' : pk.kind === 'charm_red' ? '+1 RED CHARM' : '+1 GOLDEN CHARM', color, 13, false);
+      game.spawnBurst(p.x, p.y - 6, 8, color, 130, 0.45, 'spark');
+      if (run.mode === 'tutorial') game.onTutorialPickup(pk.kind);
+      if (leveled > 0) {
+        game.audio.play('upgrade_ready');
+        game.addFloat(p.x, p.y - 64, 'UPGRADE READY', '#ffe38a', 17, true);
+      }
+      break;
+    }
+    case 'ammo': {
+      const st = run.stats;
+      const addP = Math.max(4, Math.round(run.primary.maxReserve * DROP_CONFIG.ammoPickupFraction * st.ammoPickupMult));
+      const addS = Math.max(3, Math.round(run.secondary.maxReserve * DROP_CONFIG.secondaryAmmoFraction * st.ammoPickupMult));
+      run.primary.reserve = Math.min(run.primary.maxReserve, run.primary.reserve + addP);
+      run.secondary.reserve = Math.min(run.secondary.maxReserve, run.secondary.reserve + addS);
+      if (run.utility.charges < run.utility.maxCharges && Math.random() < 0.35) run.utility.charges++;
+      game.audio.play('ammo');
+      game.addFloat(p.x, p.y - 40, `+${addP} PRIMARY  +${addS} SECONDARY`, '#ffe0a0', 13, false);
+      game.spawnBurst(p.x, p.y - 6, 7, '#ffcf7a', 120, 0.4, 'spark');
+      if (run.mode === 'tutorial') game.onTutorialPickup('ammo');
+      break;
+    }
+    case 'health': {
+      const heal = Math.min(run.maxHealth - run.health, run.maxHealth * DROP_CONFIG.healthPickupFraction * run.stats.healingMult);
+      run.health = clamp(run.health + heal, 0, run.maxHealth);
+      game.audio.play('health');
+      game.addFloat(p.x, p.y - 40, `+${Math.round(heal)} HEALTH`, '#70f0b0', 14, false);
+      game.spawnBurst(p.x, p.y - 6, 9, '#70f0b0', 110, 0.5, 'heal');
+      if (run.mode === 'tutorial') game.onTutorialPickup('health');
+      break;
+    }
+  }
+};
+
+export const updatePickups = (game: Game, dt: number) => {
+  const run = game.run;
+  const p = game.player;
+  if (!run) return;
+  const next: Pickup[] = [];
+  for (const pk of game.pickups) {
+    pk.age += dt;
+    if (pk.age >= pk.lifetime) continue;
+    // friction
+    const fr = Math.exp(-3.8 * dt);
+    pk.vx *= fr;
+    pk.vy *= fr;
+    pk.x += pk.vx * dt;
+    pk.y += pk.vy * dt;
+    pk.x = clamp(pk.x, 30, game.world.w - 30);
+    pk.y = clamp(pk.y, 30, game.world.h - 30);
+    if (!p.alive) { next.push(pk); continue; }
+    const useful = canCollect(game, pk);
+    if (!useful) {
+      // leave unwanted supplies on the ground; gently slide away from a full player
+      if (dist(pk.x, pk.y, p.x, p.y) < 26) {
+        const a = Math.atan2(pk.y - p.y, pk.x - p.x);
+        pk.vx += Math.cos(a) * 80; pk.vy += Math.sin(a) * 80;
+      }
+      next.push(pk);
+      continue;
+    }
+    const dx = p.x - pk.x;
+    const dy = p.y - pk.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const isLoot = pk.kind === 'coin' || pk.kind.startsWith('charm');
+    const magnetR = isLoot ? DROP_CONFIG.magnetRadius : DROP_CONFIG.magnetRadius * 0.82;
+    const driftR = isLoot ? DROP_CONFIG.lootDriftRadius : DROP_CONFIG.supplyDriftRadius;
+    // Tutorial pickups stay put: the player learns by walking over them.
+    if (run.mode !== 'tutorial') {
+      if (d < magnetR) {
+        const pull = (1 - d / magnetR) * 520 + 120;
+        pk.vx += (dx / d) * pull * dt * 8;
+        pk.vy += (dy / d) * pull * dt * 8;
+        const sp = Math.hypot(pk.vx, pk.vy);
+        const maxSp = 620;
+        if (sp > maxSp) { pk.vx = (pk.vx / sp) * maxSp; pk.vy = (pk.vy / sp) * maxSp; }
+      } else if (d < driftR && pk.age > 0.3) {
+        // Gentle long-range drift for loot so auto-fire kills at range still feed progression.
+        const t = 1 - d / driftR;
+        const accel = (28 + 430 * t * t) * 6;
+        pk.vx += (dx / d) * accel * dt;
+        pk.vy += (dy / d) * accel * dt;
+        const sp = Math.hypot(pk.vx, pk.vy);
+        const maxSp = 520;
+        if (sp > maxSp) { pk.vx = (pk.vx / sp) * maxSp; pk.vy = (pk.vy / sp) * maxSp; }
+      }
+    }
+    if (d < 30) {
+      collect(game, pk);
+      pk.collected = true;
+      continue;
+    }
+    next.push(pk);
+  }
+  game.pickups = next;
+};
+
+// ─────────────────────────── DRAWING ───────────────────────────
+
+const drawCharm = (ctx: CanvasRenderingContext2D, pk: Pickup, x: number, y: number, time: number) => {
+  const col = pk.kind === 'charm_green' ? '#58f08e' : pk.kind === 'charm_red' ? '#ff4f5e' : '#ffd24a';
+  const dark = pk.kind === 'charm_green' ? '#0e5e3c' : pk.kind === 'charm_red' ? '#6e1420' : '#7a4a0e';
+  const light = pk.kind === 'charm_green' ? '#d6ffe6' : pk.kind === 'charm_red' ? '#ffd0d2' : '#fff4c2';
+  const size = pk.kind === 'charm_green' ? 9 : pk.kind === 'charm_red' ? 11.5 : 13.5;
+  const bob = Math.sin(time * 3 + pk.seed) * 3;
+  // glow
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const g = ctx.createRadialGradient(x, y, 0, x, y, size * 3.4);
+  g.addColorStop(0, rgba(col, 0.38));
+  g.addColorStop(0.5, rgba(col, 0.12));
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(x - size * 3.4, y - size * 3.4, size * 6.8, size * 6.8);
+  ctx.restore();
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.beginPath(); ctx.ellipse(x + 2, y + size * 0.7, size * 0.85, size * 0.32, 0, 0, TAU); ctx.fill();
+  ctx.save();
+  ctx.translate(x, y + bob);
+  ctx.rotate(Math.sin(time * 1.8 + pk.seed) * 0.22);
+  // faceted crystal
+  const pts: [number, number][] = [[0, -size * 1.35], [size * 0.82, -size * 0.3], [size * 0.5, size * 0.95], [0, size * 1.3], [-size * 0.5, size * 0.95], [-size * 0.82, -size * 0.3]];
+  const grad = ctx.createLinearGradient(-size, -size, size, size);
+  grad.addColorStop(0, light); grad.addColorStop(0.45, col); grad.addColorStop(1, dark);
+  ctx.fillStyle = grad;
+  ctx.beginPath(); pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py))); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 1.2; ctx.stroke();
+  // facets
+  ctx.strokeStyle = rgba(light, 0.7); ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(0, -size * 1.35); ctx.lineTo(-size * 0.22, -size * 0.2); ctx.lineTo(0, size * 1.3); ctx.moveTo(-size * 0.22, -size * 0.2); ctx.lineTo(-size * 0.82, -size * 0.3); ctx.moveTo(-size * 0.22, -size * 0.2); ctx.lineTo(size * 0.82, -size * 0.3); ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  ctx.beginPath(); ctx.moveTo(-size * 0.15, -size * 1.1); ctx.lineTo(size * 0.3, -size * 0.42); ctx.lineTo(-size * 0.35, -size * 0.3); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  // sparkle cross
+  const sp = 0.5 + 0.5 * Math.sin(time * 5 + pk.seed);
+  ctx.strokeStyle = rgba('#ffffff', 0.35 + sp * 0.35); ctx.lineWidth = 1.4;
+  const sx = x + size * 0.75, sy = y + bob - size * 0.85;
+  ctx.beginPath(); ctx.moveTo(sx - 4, sy); ctx.lineTo(sx + 4, sy); ctx.moveTo(sx, sy - 4); ctx.lineTo(sx, sy + 4); ctx.stroke();
+  void dark;
+};
+
+const drawPickup = (ctx: CanvasRenderingContext2D, pk: Pickup, time: number) => {
+  const x = pk.x;
+  const y = pk.y;
+  const fade = pk.age > pk.lifetime - 6 ? (Math.sin(pk.age * 14) > 0 ? 0.35 : 1) : 1;
+  ctx.save();
+  ctx.globalAlpha *= fade;
+  if (pk.kind === 'coin') {
+    const bob = Math.sin(time * 4 + pk.seed) * 1.6;
+    const flip = Math.abs(Math.cos(time * 3.2 + pk.seed));
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.ellipse(x + 2, y + 8, 9, 3.5, 0, 0, TAU); ctx.fill();
+    ctx.save();
+    ctx.translate(x, y + bob);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.scale(0.35 + flip * 0.65, 1);
+    ctx.shadowColor = '#ffd76a'; ctx.shadowBlur = 8;
+    const g = ctx.createRadialGradient(-3, -3, 1, 0, 0, 10);
+    g.addColorStop(0, '#fff2b8'); g.addColorStop(0.55, '#ffd15a'); g.addColorStop(1, '#a56b17');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, 9.2, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#6f470e'; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,245,200,0.75)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(0, 0, 5.6, 0, TAU); ctx.stroke();
+    ctx.fillStyle = '#83540f';
+    ctx.font = '800 10px "Barlow Condensed", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('M', 0, 0.5);
+    ctx.restore();
+  } else if (pk.kind.startsWith('charm')) {
+    drawCharm(ctx, pk, x, y, time);
+  } else if (pk.kind === 'ammo') {
+    const bob = Math.sin(time * 2.6 + pk.seed) * 1.2;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const gl = ctx.createRadialGradient(x, y, 0, x, y, 38);
+    gl.addColorStop(0, 'rgba(255,205,120,0.26)'); gl.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gl; ctx.fillRect(x - 38, y - 38, 76, 76);
+    ctx.restore();
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath(); ctx.ellipse(x + 3, y + 13, 17, 6, 0, 0, TAU); ctx.fill();
+    ctx.save();
+    ctx.translate(x, y + bob);
+    ctx.rotate(Math.sin(pk.seed) * 0.2);
+    // crate
+    ctx.fillStyle = '#4e5a3a';
+    ctx.beginPath(); ctx.roundRect(-15, -12, 30, 24, 4); ctx.fill();
+    ctx.strokeStyle = '#20261a'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.fillStyle = '#68774c';
+    ctx.beginPath(); ctx.roundRect(-13, -10, 26, 8, 2); ctx.fill();
+    ctx.fillStyle = '#c9a23c'; ctx.fillRect(-15, -2, 30, 4);
+    // bullets
+    ctx.fillStyle = '#ffd98a';
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath(); ctx.roundRect(-10 + i * 7, 4, 4.5, 7, 2); ctx.fill();
+    }
+    ctx.fillStyle = '#a8762c';
+    for (let i = 0; i < 3; i++) ctx.fillRect(-10 + i * 7, 9, 4.5, 2);
+    // latch
+    ctx.fillStyle = '#d9c07a'; ctx.fillRect(-2.5, -1, 5, 6);
+    ctx.restore();
+  } else {
+    // Medkit
+    const pulse = 0.5 + 0.5 * Math.sin(time * 4 + pk.seed);
+    const bob = Math.sin(time * 2.4 + pk.seed) * 1.4;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const gl = ctx.createRadialGradient(x, y, 0, x, y, 40);
+    gl.addColorStop(0, `rgba(110,240,170,${0.2 + pulse * 0.12})`); gl.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gl; ctx.fillRect(x - 40, y - 40, 80, 80);
+    ctx.restore();
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath(); ctx.ellipse(x + 3, y + 14, 17, 6, 0, 0, TAU); ctx.fill();
+    ctx.save();
+    ctx.translate(x, y + bob);
+    ctx.fillStyle = '#e8edf0';
+    ctx.beginPath(); ctx.roundRect(-15, -13, 30, 26, 5); ctx.fill();
+    ctx.strokeStyle = '#3c4a54'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.fillStyle = '#d7dde2'; ctx.beginPath(); ctx.roundRect(-15, -13, 30, 8, 4); ctx.fill();
+    // handle
+    ctx.strokeStyle = '#556570'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(-6, -13); ctx.lineTo(-6, -18); ctx.lineTo(6, -18); ctx.lineTo(6, -13); ctx.stroke();
+    // red cross
+    ctx.fillStyle = '#e8484f';
+    ctx.fillRect(-3.5, -6, 7, 17);
+    ctx.fillRect(-8.5, -1, 17, 7);
+    ctx.fillStyle = 'rgba(255,255,255,0.3)'; ctx.fillRect(-3.5, -6, 2.5, 17);
+    ctx.restore();
+  }
+  ctx.restore();
+};
+
+export const drawPickups = (ctx: CanvasRenderingContext2D, game: Game, time: number) => {
+  const cam = game.cam;
+  const left = cam.x - cam.viewW / 2 - 60;
+  const right = cam.x + cam.viewW / 2 + 60;
+  const top = cam.y - cam.viewH / 2 - 60;
+  const bottom = cam.y + cam.viewH / 2 + 60;
+  // coins first (so charms/supplies sit visually above)
+  for (const pk of game.pickups) {
+    if (pk.kind !== 'coin') continue;
+    if (pk.x < left || pk.x > right || pk.y < top || pk.y > bottom) continue;
+    drawPickup(ctx, pk, time);
+  }
+  for (const pk of game.pickups) {
+    if (pk.kind === 'coin') continue;
+    if (pk.x < left || pk.x > right || pk.y < top || pk.y > bottom) continue;
+    drawPickup(ctx, pk, time);
+  }
+};

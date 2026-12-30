@@ -1,0 +1,1169 @@
+import { clamp, escapeHtml, formatTime } from '../core/utils';
+import { SLOT_KEYS, SLOT_LABELS, WEAPON_LIST, WEAPONS, weaponRarityColor, createBaseStats } from '../data/weapons';
+import type { WeaponDef } from '../data/weapons';
+import { RARITIES, UPGRADES_BY_ID, rarityWeights } from '../data/upgrades';
+import type { UpgradeCard } from '../data/upgrades';
+import { SHOP_CATEGORIES, SHOP_ITEMS, getShopView } from '../data/shop';
+import type { ShopCategory } from '../data/shop';
+import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
+import { trainingCost, TRAINING_MAX_RANK, baseHeadshotChance, MAX_HEADSHOT_CHANCE } from '../core/storage';
+import type { Profile } from '../core/storage';
+import type { BossId, Rarity, SlotKey } from '../core/types';
+import { bossEntryAt } from '../systems/difficulty';
+import { districtAt } from '../world/world';
+import type { Game, RunSummary } from '../game/Game';
+import { icon, hydrateIcons } from './icons';
+
+interface TutorialInfo {
+  step: number;
+  total: number;
+  title: string;
+  text: string;
+  hint: string;
+}
+
+const WEATHER_ICON: Record<string, string> = {
+  clear: 'weatherClear', overcast: 'weatherOvercast', rain: 'weatherRain', storm: 'weatherStorm', fog: 'weatherFog',
+};
+
+const fmt = (n: number) => Math.round(n).toLocaleString('en-US');
+
+const statBars = (def: WeaponDef): { label: string; pct: number; value: string }[] => {
+  if (def.slot === 'primary' || def.slot === 'secondary') {
+    return [
+      { label: 'DAMAGE', pct: clamp((def.damage * (def.projectiles ?? 1)) / 170, 0.06, 1), value: `${def.damage}${(def.projectiles ?? 1) > 1 ? ` × ${def.projectiles}` : ''}` },
+      { label: 'FIRE RATE', pct: clamp(def.fireRate / (def.burst ? 4 : 18), 0.06, 1), value: `${def.fireRate.toFixed(1)}/s${def.burst ? ` · ${def.burst}-RD BURST` : ''}` },
+      { label: 'MAGAZINE', pct: clamp((def.mag ?? 0) / 100, 0.05, 1), value: `${def.mag} rounds` },
+      { label: 'RESERVE', pct: clamp((def.reserve ?? 0) / 300, 0.05, 1), value: `${def.reserve} rounds` },
+      { label: 'RANGE', pct: clamp(def.range / 820, 0.05, 1), value: `${Math.round(def.range)}` },
+      { label: 'RELOAD SPEED', pct: clamp(1 - (def.reloadTime ?? 1) / 4, 0.05, 1), value: `${(def.reloadTime ?? 0).toFixed(2)}s` },
+      { label: 'CONTROL', pct: clamp(1 - (def.spread ?? 0) / 14, 0.08, 1), value: `${(def.spread ?? 0).toFixed(1)}° spread` },
+    ];
+  }
+  if (def.slot === 'melee') {
+    return [
+      { label: 'DAMAGE', pct: clamp(def.damage / 180, 0.05, 1), value: `${def.damage}` },
+      { label: 'REACH', pct: clamp((def.reach ?? 90) / 130, 0.05, 1), value: `${def.reach}` },
+      { label: 'ARC', pct: clamp((def.arc ?? 110) / 170, 0.05, 1), value: `${def.arc}°` },
+      { label: 'SWING SPEED', pct: clamp(1 / (def.cooldown ?? 0.5) / 2.2, 0.08, 1), value: `${(def.cooldown ?? 0).toFixed(2)}s` },
+      { label: 'CHARGES', pct: clamp((def.charges ?? 8) / 12, 0.05, 1), value: `${def.charges} swings` },
+      { label: 'RECHARGE', pct: clamp(1 - (def.chargeRegen ?? 3.4) / 6 + 0.25, 0.08, 1), value: `1 charge / ${def.chargeRegen}s` },
+      { label: 'STAGGER', pct: clamp(def.knockback / 260, 0.05, 1), value: `${def.knockback}` },
+    ];
+  }
+  return [
+    { label: 'POTENCY', pct: clamp(def.damage / 150, 0.08, 1), value: def.utilityKind === 'medkit' ? `${def.damage} HP` : def.utilityKind === 'drone' ? `${def.damage} dmg` : `${def.damage} dmg` },
+    { label: 'CHARGES', pct: clamp((def.charges ?? 2) / 3, 0.08, 1), value: `${def.charges} per run` },
+    { label: 'THROW RANGE', pct: clamp((def.range || 60) / 440, 0.08, 1), value: def.range ? `${def.range}` : 'Self' },
+    { label: 'USE DELAY', pct: clamp(1 - (def.useCooldown ?? 1) / 2, 0.08, 1), value: `${(def.useCooldown ?? 1).toFixed(1)}s` },
+  ];
+};
+
+const mechanicsFor = (def: WeaponDef): string[] => {
+  const out: string[] = [];
+  if (def.slot === 'primary' || def.slot === 'secondary') {
+    out.push(def.slot === 'primary' ? 'Auto-fires at the nearest infected. LMB focuses the threat nearest the cursor.' : 'Backup trigger: fires while the primary reloads, is empty, or a threat closes within 205 units.');
+    out.push(`Projectile: ${def.projectileKind ?? 'bullet'} · Spread ${def.spread}° · Velocity ${def.projectileSpeed} · Range ${def.range}`);
+    if (def.projectiles && def.projectiles > 1) out.push(`${def.projectiles} projectiles per shot`);
+    if (def.pierce) out.push(`Pierces ${def.pierce} target${def.pierce > 1 ? 's' : ''}`);
+    if (def.chain) out.push(`Chains to ${def.chain} nearby target${def.chain > 1 ? 's' : ''} on hit`);
+    if (def.burst && def.burst > 1) out.push(`${def.burst}-round burst · ${def.burstDelay}s between rounds`);
+    if (def.movePenalty && def.movePenalty < 1) out.push(`Movement slowed to ${Math.round(def.movePenalty * 100)}% while firing`);
+  } else if (def.slot === 'melee') {
+    out.push('Press Q. Swings at the nearest infected in reach, or toward the cursor. Closest target-first.');
+    out.push(`${def.arc}° arc · ${def.reach} reach · ${def.charges} charges · regenerates 1 charge every ${def.chargeRegen}s`);
+    out.push('Melee kills refund 1 charge. Limited charges: when empty you must wait to recharge.');
+    if (def.meleeEffect === 'bleed') out.push(`Applies bleed: ${def.bleedDps} damage/s for ${def.bleedTime}s`);
+    if (def.meleeEffect === 'stun') out.push(`Stuns targets for ${def.stunTime}s (bosses resist)`);
+  } else {
+    if (def.utilityKind === 'grenade') out.push('Press E or RMB to throw at the cursor. Fuse 0.55s · 150 radius · 150 damage · heavy knockback.');
+    if (def.utilityKind === 'molotov') out.push('Press E or RMB. Creates a burning pool for 5s: 26 damage/s, sets infected alight.');
+    if (def.utilityKind === 'medkit') out.push('Press E. Instantly restores 45 health (scaled by healing upgrades). Cannot be used at full health.');
+    if (def.utilityKind === 'shock_mine') out.push('Press E or RMB to place. Triggers when infected approach: 196 radius burst, 60 damage, 2.2s stun, 55% slow field.');
+    if (def.utilityKind === 'drone') out.push('Press E. Deploys a Watcher Drone for 14s that orbits you and fires at nearby infected (14 damage at 2.6 shots/s).');
+    out.push(`Charges: ${def.charges} · Use delay ${def.useCooldown}s · Refill with utility charges or a Full Resupply in the shop`);
+  }
+  return out;
+};
+
+export class UI {
+  game: Game;
+  overlay: HTMLElement;
+  hud: HTMLElement;
+  toastLayer: HTMLElement;
+  private $: Record<string, HTMLElement> = {};
+  private minimapCtx: CanvasRenderingContext2D | null = null;
+  private minimapTimer = 0;
+  private lastDistrict = '';
+  private loadoutTab: SlotKey = 'primary';
+  private shopCategory: ShopCategory = 'armory';
+  private shopInRun = false;
+  private resetConfirm = false;
+  private announceTimer: number | null = null;
+  private bannerUntil = 0;
+  private bossSegKey = '';
+  private cache: Record<string, string> = {};
+  private iconCache: Record<string, string> = {};
+  private tutorial: TutorialInfo | null = null;
+  private minimapImage: HTMLCanvasElement | null = null;
+
+  constructor(game: Game) {
+    this.game = game;
+    this.overlay = document.getElementById('overlay')!;
+    this.hud = document.getElementById('hud')!;
+    this.toastLayer = document.getElementById('toast-layer')!;
+    document.getElementById('app')!.appendChild(this.toastLayer);
+    hydrateIcons(document);
+    const ids = [
+      'hud-hp-fill', 'hud-hp-text', 'hud-weather-icon', 'hud-weather-label', 'hud-weather-blurb', 'hud-adrenaline', 'danger-root', 'danger-label',
+      'danger-fill', 'danger-pct', 'boss-wrap', 'boss-title-tag', 'boss-phase', 'boss-name', 'boss-fill', 'boss-segs', 'boss-ability', 'boss-intro-bars',
+      'hud-timer', 'hud-coins', 'hud-kills', 'btn-shop', 'btn-pause', 'hud-next-boss', 'charm-row', 'charm-text', 'charm-level', 'charm-fill',
+      'slot-chips', 'wc-icon', 'wc-slot', 'wc-name', 'wc-tags', 'wc-mag', 'wc-reserve', 'wc-reload', 'wc-reload-fill', 'wc-reload-text',
+      'minimap', 'minimap-district', 'hud-br', 'tutorial-panel', 'tut-step', 'tut-title', 'tut-text', 'tut-hint', 'tut-dots', 'tut-skip',
+      'announce', 'announce-kicker', 'announce-title', 'announce-sub',
+    ];
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el) this.$[id] = el;
+    }
+    const mm = this.$['minimap'] as HTMLCanvasElement | undefined;
+    if (mm) this.minimapCtx = mm.getContext('2d');
+    this.buildMinimapBase();
+
+    this.$['btn-shop']?.addEventListener('click', () => this.game.openShopInRun());
+    this.$['btn-pause']?.addEventListener('click', () => this.game.pauseGame());
+    this.$['tut-skip']?.addEventListener('click', () => this.game.skipTutorial());
+
+    this.overlay.addEventListener('click', (e) => this.onOverlayClick(e));
+    this.overlay.addEventListener('input', (e) => this.onOverlayInput(e));
+    this.overlay.addEventListener('change', (e) => this.onOverlayChange(e));
+  }
+
+  // ─────────────── overlay basics ───────────────
+
+  private setOverlay(html: string, screen: string) {
+    this.overlay.innerHTML = html;
+    this.overlay.classList.add('active');
+    this.overlay.dataset.screen = screen;
+    hydrateIcons(this.overlay);
+    this.cache = {};
+  }
+
+  hideOverlay() {
+    this.overlay.innerHTML = '';
+    this.overlay.classList.remove('active');
+    this.overlay.dataset.screen = '';
+  }
+
+  applySettings() {
+    this.hud.style.setProperty('--hud-minimap-display', this.game.profile.settings.showMinimap ? 'block' : 'none');
+    if (this.$['hud-br']) this.$['hud-br'].style.display = this.game.profile.settings.showMinimap ? '' : 'none';
+    // If settings is open, sync controls without rebuilding the DOM.
+    const s = this.game.profile.settings;
+    this.overlay.querySelectorAll<HTMLInputElement>('[data-setting-range]').forEach((el) => {
+      const key = el.dataset.settingRange as keyof typeof s;
+      const v = Math.round(Number(s[key]) * 100);
+      if (Number(el.value) !== v) el.value = String(v);
+      const out = el.parentElement?.querySelector<HTMLElement>('.range-val');
+      if (out) out.textContent = `${v}%`;
+    });
+    this.overlay.querySelectorAll<HTMLInputElement>('[data-setting-toggle]').forEach((el) => {
+      const key = el.dataset.settingToggle as keyof typeof s;
+      el.checked = Boolean(s[key]);
+    });
+  }
+
+  // ─────────────── main menu ───────────────
+
+  showMenu() {
+    const p = this.game.profile;
+    const st = p.stats;
+    this.resetConfirm = false;
+    this.setOverlay(
+      `<div class="screen menu-screen">
+        <div class="menu-left">
+          <div class="menu-topline"><span class="live-dot"></span> OUTBREAK DAY 19 <i></i> FALLEN CITY QUARANTINE <i></i> SIGNAL WEAK</div>
+          <div class="brand-block">
+            <div class="brand-slash"></div>
+            <div class="brand-kicker">TOP-DOWN SURVIVAL SHOOTER</div>
+            <h1 class="brand">MAL<span>FORM</span></h1>
+            <div class="brand-sub"><b>THE FALLEN CITY</b><i></i>WORLD 01</div>
+            <p class="brand-tag">The city is lost. The only way out is through.</p>
+          </div>
+          <nav class="menu-nav">
+            <button class="menu-btn primary" type="button" data-action="play">
+              <span class="mb-ico">${icon('play')}</span>
+              <span class="mb-copy"><b>PLAY</b><small>DEPLOY INTO THE FALLEN CITY</small></span>
+              <span class="mb-arrow">${icon('arrow')}</span>
+            </button>
+            <div class="menu-grid">
+              <button class="menu-btn" type="button" data-action="loadout"><span class="mb-ico">${icon('loadout')}</span><span class="mb-copy"><b>LOADOUT</b><small>4 EQUIPMENT SLOTS</small></span></button>
+              <button class="menu-btn" type="button" data-action="shop"><span class="mb-ico">${icon('shop')}</span><span class="mb-copy"><b>SHOP</b><small>ARMORY &amp; TRAINING</small></span></button>
+              <button class="menu-btn" type="button" data-action="stats"><span class="mb-ico">${icon('stats')}</span><span class="mb-copy"><b>STATISTICS</b><small>SURVIVOR RECORD</small></span></button>
+              <button class="menu-btn" type="button" data-action="settings"><span class="mb-ico">${icon('settings')}</span><span class="mb-copy"><b>SETTINGS</b><small>AUDIO · VIDEO · TUTORIAL</small></span></button>
+            </div>
+          </nav>
+          <div class="menu-foot">
+            <div class="profile-strip">
+              <div><span>BANK</span><b class="gold">${icon('coin')} ${fmt(p.coins)}</b></div>
+              <div><span>BEST SURVIVAL</span><b>${st.bestTime > 0 ? formatTime(st.bestTime) : '--:--'}</b></div>
+              <div><span>ELIMINATIONS</span><b>${fmt(st.totalKills)}</b></div>
+              <div><span>BOSSES SLAIN</span><b>${fmt(st.bossesDefeated)}</b></div>
+            </div>
+            <div class="menu-note">AUTO-AIM COMBAT <i></i> LIMITED AMMUNITION <i></i> 6 ENEMY TYPES <i></i> 5 BOSSES <i></i> ENDLESS NIGHT</div>
+          </div>
+        </div>
+        <div class="menu-right">
+          <div class="menu-chips">
+            <div class="menu-chip"><i>${icon('crosshair')}</i><div><b>NEAREST THREAT FIRST</b><span>Auto-aim &amp; auto-fire. Hold LMB to focus the target nearest your cursor. Hold X to fire the backup sidearm.</span></div></div>
+            <div class="menu-chip"><i>${icon('weatherStorm')}</i><div><b>LIVING WEATHER</b><span>Rain-slick streets, lightning storms, rolling fog and overcast nights.</span></div></div>
+            <div class="menu-chip"><i>${icon('skull')}</i><div><b>FIVE UNIQUE BOSSES</b><span>Colossus, Stalker, Broodmother, Abomination and The Origin.</span></div></div>
+          </div>
+          <div class="menu-version">MALFORM <i></i> BUILD 1.0.0 <i></i> LOCAL PROFILE SAVED</div>
+        </div>
+      </div>`,
+      'menu',
+    );
+  }
+
+  // ─────────────── loadout ───────────────
+
+  showLoadout() {
+    const p = this.game.profile;
+    const tab = this.loadoutTab;
+    const list = WEAPON_LIST.filter((w) => w.slot === tab);
+    const selectedId = p.loadout[tab];
+    const selected = WEAPONS[selectedId] ?? list[0];
+    const equipped = p.loadout;
+    const tabsHtml = (['primary', 'secondary', 'melee', 'utility'] as SlotKey[]).map((slot) => {
+      const cur = WEAPONS[equipped[slot]];
+      return `<button class="ld-tab ${slot === tab ? 'active' : ''}" type="button" data-action="loadout-tab" data-slot="${slot}">
+        <span class="ld-tab-ico">${icon(cur.icon)}</span>
+        <span class="ld-tab-copy"><small>${SLOT_LABELS[slot]}</small><b>${escapeHtml(cur.name)}</b></span>
+        <kbd>${slot === 'melee' ? 'Q' : slot === 'utility' ? 'E' : 'AUTO'}</kbd>
+      </button>`;
+    }).join('');
+    const cardsHtml = list.map((w) => {
+      const owned = p.unlockedWeapons.includes(w.id);
+      const isEq = equipped[tab] === w.id;
+      const rc = weaponRarityColor(w.rarity);
+      return `<article class="ld-card ${isEq ? 'equipped' : ''} ${owned ? '' : 'locked'}" style="--rc:${rc}">
+        <div class="ld-card-top">
+          <span class="ld-rarity" style="color:${rc}">${w.rarity.toUpperCase()}</span>
+          ${isEq ? '<span class="ld-eq-tag">EQUIPPED</span>' : owned ? '<span class="ld-owned-tag">OWNED</span>' : `<span class="ld-price">${icon('coin')} ${fmt(w.price)}</span>`}
+        </div>
+        <div class="ld-card-icon">${icon(w.icon)}</div>
+        <div class="ld-card-name">${escapeHtml(w.name)}</div>
+        <div class="ld-card-code">${escapeHtml(w.codename)}</div>
+        <p class="ld-card-tag">${escapeHtml(w.tagline)}</p>
+        ${owned
+          ? `<button class="btn sm ${isEq ? 'ghost' : 'primary'}" type="button" data-action="equip" data-slot="${tab}" data-id="${w.id}" ${isEq ? 'disabled' : ''}>${isEq ? 'EQUIPPED' : 'EQUIP'}</button>`
+          : `<button class="btn sm ghost" type="button" data-action="goto-shop">${icon('shop')} UNLOCK IN SHOP</button>`}
+      </article>`;
+    }).join('');
+    const bars = statBars(selected).map((b) => `<div class="stat-bar"><div class="sb-head"><span>${b.label}</span><b>${b.value}</b></div><div class="sb-track"><i style="width:${Math.round(b.pct * 100)}%"></i></div></div>`).join('');
+    const mech = mechanicsFor(selected).map((m) => `<li>${escapeHtml(m)}</li>`).join('');
+    const rc = weaponRarityColor(selected.rarity);
+    this.setOverlay(
+      `<div class="screen pane-screen">
+        <header class="pane-head">
+          <div><span class="eyebrow">ARMORY // PREPARE FOR DEPLOYMENT</span><h2>LOADOUT</h2></div>
+          <div class="pane-meta"><span class="bank-chip">${icon('coin')} <b>${fmt(p.coins)}</b> BANK</span><button class="btn ghost" type="button" data-action="back">${icon('close')} BACK <kbd>ESC</kbd></button></div>
+        </header>
+        <div class="ld-tabs">${tabsHtml}</div>
+        <div class="ld-body">
+          <aside class="ld-detail" style="--rc:${rc}">
+            <div class="ld-detail-art">
+              <div class="ld-detail-rays"></div>
+              <div class="ld-detail-ico">${icon(selected.icon)}</div>
+              <span class="ld-detail-rarity" style="color:${rc}">${selected.rarity.toUpperCase()} · ${SLOT_LABELS[tab]}</span>
+            </div>
+            <div class="ld-detail-name">${escapeHtml(selected.name)}</div>
+            <div class="ld-detail-code">${escapeHtml(selected.codename)}</div>
+            <p class="ld-detail-desc">${escapeHtml(selected.description)}</p>
+            <div class="ld-stats">${bars}</div>
+            <div class="ld-mech"><h4>TACTICAL NOTES</h4><ul>${mech}</ul></div>
+          </aside>
+          <main class="ld-list-wrap">
+            <div class="ld-list-head"><h3>${SLOT_LABELS[tab]} EQUIPMENT</h3><span>${p.unlockedWeapons.filter((id) => WEAPONS[id]?.slot === tab).length} / ${list.length} OWNED</span></div>
+            <div class="ld-grid">${cardsHtml}</div>
+            <div class="ld-tip"><i>${icon('info')}</i> Loadout changes apply to your next deployment. During a run, weapons bought in the Shop are equipped immediately.</div>
+          </main>
+        </div>
+      </div>`,
+      'loadout',
+    );
+  }
+
+  // ─────────────── shop ───────────────
+
+  showShop(inRun: boolean) {
+    this.shopInRun = inRun;
+    if (!inRun && (this.shopCategory === 'supply' || this.shopCategory === 'relics')) this.shopCategory = 'armory';
+    const g = this.game;
+    const p = g.profile;
+    const run = inRun ? g.run : null;
+    // Tutorial step 5: the only purchase offered is the required Field Ammo Crate, so the stipend cannot be wasted.
+    const tutorialBuyStep = !!(run && run.mode === 'tutorial' && g.tutorial && g.tutorial.step === 5 && !g.tutorial.flags.shop);
+    if (tutorialBuyStep) this.shopCategory = 'supply';
+    let cats = SHOP_CATEGORIES.filter((c) => inRun || c.id === 'armory' || c.id === 'training');
+    if (tutorialBuyStep) cats = cats.filter((c) => c.id === 'supply');
+    const activeCat = cats.find((c) => c.id === this.shopCategory) ?? cats[0];
+    let items = SHOP_ITEMS.filter((i) => i.category === activeCat.id);
+    if (tutorialBuyStep) items = items.filter((i) => i.id === 'supply:ammo_crate');
+    const catsHtml = cats.map((c) => {
+      const count = SHOP_ITEMS.filter((i) => i.category === c.id).length;
+      const ico = c.id === 'armory' ? 'loadout' : c.id === 'training' ? 'crosshair' : c.id === 'supply' ? 'ammo' : 'charm';
+      return `<button class="shop-tab ${c.id === activeCat.id ? 'active' : ''}" type="button" data-action="shop-cat" data-cat="${c.id}">
+        <span class="st-ico">${icon(ico)}</span><span class="st-copy"><b>${c.label}</b><small>${c.blurb}</small></span><em>${count}</em>
+      </button>`;
+    }).join('');
+    const oddsHtml = (() => {
+      if (run && inRun) {
+        const w = rarityWeights(run.modifiers);
+        const rows = (Object.keys(RARITIES) as Rarity[]).map((r) => `<div class="odd-row" style="--rc:${RARITIES[r].color}"><span><i></i>${RARITIES[r].label}</span><b>${(w[r] * 100).toFixed(r === 'mythic' ? 2 : 1)}%</b></div>`).join('');
+        return `<div class="side-card odds"><h4>RARITY ODDS</h4><p>Base weights tilted by your relics. Nothing is guaranteed.</p>${rows}
+          <div class="odd-foot">Rerolls: <b>${run.modifiers.secondChances}</b> · Scanner: <b>${run.modifiers.scanner ? 'ON' : 'OFF'}</b></div></div>`;
+      }
+      if (this.shopCategory === 'training') {
+        return `<div class="side-card odds"><h4>MARKSMAN TRAINING</h4><p>Permanent starting headshot chance. Applies to every future run instantly.</p>
+          <div class="big-stat"><b>${Math.round(baseHeadshotChance(p) * 100)}%</b><span>STARTING HEADSHOT CHANCE</span></div>
+          <div class="big-stat small"><b>Rank ${p.headshotTraining} / ${TRAINING_MAX_RANK}</b><span>+3% per rank · cap ${Math.round(MAX_HEADSHOT_CHANCE * 100)}%</span></div>
+          <p class="fine">Headshot chance and headshot damage multiplier are separate stats. Headshots currently deal ×${(createBaseStats().headshotDamageMult).toFixed(2)} damage.</p></div>`;
+      }
+      return `<div class="side-card odds"><h4>HOW TO EARN COINS</h4><p>Every infected drops coins. Elites and bosses drop far more. Coins go straight to your bank.</p>
+        <div class="enemy-legend">${(['walker', 'runner', 'spitter', 'brute', 'screamer', 'elite'] as const).map((k) => `<div><span style="color:${ENEMY_DEFS[k].color}">${ENEMY_DEFS[k].name}</span><b>${ENEMY_DEFS[k].coinMin}–${ENEMY_DEFS[k].coinMax}</b><em>${ENEMY_DEFS[k].xpLabel}</em></div>`).join('')}</div>
+        <p class="fine">Weapons unlocked here stay forever. Open the Shop during a run (B) or after death to buy run supplies and relics.</p></div>`;
+    })();
+    const cardsHtml = items.map((item) => {
+      const view = getShopView(item, p, run, inRun);
+      const isSupply = item.category === 'supply';
+      const isRelic = item.category === 'relics';
+      const isTraining = item.category === 'training';
+      const accent = isRelic ? '#ffcf6b' : isSupply ? '#6fdcff' : isTraining ? '#ff9d6b' : item.weaponId ? weaponRarityColor(WEAPONS[item.weaponId].rarity) : '#c8d0d8';
+      const shortOnCoins = view.disabled && view.reason === 'Not enough coins';
+      const button = view.disabled
+        ? shortOnCoins
+          ? `<span class="buy-btn disabled" title="Not enough coins">${icon('coin')} ${fmt(view.price)} <span>SHORT</span></span>`
+          : `<span class="buy-btn disabled">${view.maxed ? 'MAXED' : view.owned && item.weaponId ? 'OWNED' : 'LOCKED'}</span>`
+        : `<button class="buy-btn" type="button" data-action="buy" data-id="${item.id}">${icon('coin')} ${fmt(view.price)} <span>${view.owned && item.weaponId ? 'OWNED' : 'BUY'}</span></button>`;
+      const reason = view.disabled && view.reason ? `<div class="shop-reason">${icon('info')} ${escapeHtml(view.reason)}</div>` : '';
+      const effect = view.effectNow ? `<div class="shop-effect">${view.effectNow}</div>` : '';
+      return `<article class="shop-card ${view.disabled ? 'disabled' : ''}" style="--ac:${accent}">
+        <div class="sc-top">
+          <div class="sc-ico">${icon(item.icon)}</div>
+          <div class="sc-tags">${item.tags.map((t) => `<span>${escapeHtml(t)}</span>`).join('')}</div>
+        </div>
+        <div class="sc-sub">${escapeHtml(item.subtitle)}</div>
+        <h3>${escapeHtml(item.name)}</h3>
+        <p class="sc-desc">${escapeHtml(item.description)}</p>
+        ${effect}
+        ${reason}
+        <div class="sc-foot">
+          <span class="sc-level">${escapeHtml(view.levelText)}</span>
+          ${button}
+        </div>
+      </article>`;
+    }).join('');
+    this.setOverlay(
+      `<div class="screen pane-screen shop-screen">
+        <header class="pane-head">
+          <div><span class="eyebrow">BLACK MARKET // ${inRun ? 'FIELD SUPPLY OPEN' : 'PERMANENT PROGRESS'}</span><h2>SHOP</h2></div>
+          <div class="pane-meta"><span class="bank-chip">${icon('coin')} <b>${fmt(p.coins)}</b> BANK</span><button class="btn ghost" type="button" data-action="close-shop">${icon('close')} ${inRun ? 'CLOSE' : 'BACK'} <kbd>${inRun ? 'B' : 'ESC'}</kbd></button></div>
+        </header>
+        <div class="shop-layout">
+          <aside class="shop-side">
+            <div class="bank-card"><span class="cap">YOUR BANK</span><div class="bank-value">${icon('coin')} ${fmt(p.coins)}</div><p>Coins are shared across runs. Spend them on permanent unlocks or take supplies into the current run.</p>${inRun ? `<div class="run-purse">THIS RUN EARNED <b>+${fmt(run?.coinsEarned ?? 0)}</b></div>` : ''}</div>
+            <div class="shop-tabs">${catsHtml}</div>
+            ${oddsHtml}
+          </aside>
+          <main class="shop-main">
+            <div class="shop-cat-head"><div><span class="eyebrow">${inRun ? 'FIELD SHOP' : 'MAIN SHOP'}</span><h3>${activeCat.label}</h3></div><p>${activeCat.blurb}</p></div>
+            <div class="shop-grid">${cardsHtml}</div>
+          </main>
+        </div>
+      </div>`,
+      'shop',
+    );
+  }
+
+  // ─────────────── statistics ───────────────
+
+  showStats() {
+    const p = this.game.profile;
+    const st = p.stats;
+    const cards: { label: string; value: string; icon: string; accent?: string }[] = [
+      { label: 'BEST SURVIVAL', value: st.bestTime > 0 ? formatTime(st.bestTime) : '--:--', icon: 'clock', accent: '#73dcff' },
+      { label: 'TOTAL RUNS', value: fmt(st.runs), icon: 'play' },
+      { label: 'DEATHS', value: fmt(st.deaths), icon: 'skull', accent: '#ff6b5c' },
+      { label: 'ENEMIES ELIMINATED', value: fmt(st.totalKills), icon: 'crosshair' },
+      { label: 'HEADSHOTS', value: fmt(st.headshots), icon: 'nova', accent: '#ffd76a' },
+      { label: 'BOSSES DEFEATED', value: fmt(st.bossesDefeated), icon: 'crown', accent: '#ffbe3b' },
+      { label: 'COINS EARNED', value: fmt(st.totalCoinsEarned), icon: 'coin', accent: '#ffd15a' },
+      { label: 'CHARMS COLLECTED', value: fmt(st.totalCharms), icon: 'charm', accent: '#72f0a6' },
+      { label: 'UPGRADES INSTALLED', value: fmt(st.upgradesPicked), icon: 'lightning', accent: '#b98bff' },
+    ];
+    const bossRows = BOSS_ORDER.map((id) => {
+      const d = BOSS_DEFS[id];
+      const kills = st.bossKills[id] ?? 0;
+      return `<div class="boss-record" style="--ac:${d.accent}"><span class="br-order">${d.title.split('//')[0].trim()}</span><div><b>${d.name}</b><small>${d.subtitle} · ${d.abilityName}</small></div><em>${kills} KILL${kills === 1 ? '' : 'S'}</em></div>`;
+    }).join('');
+    this.setOverlay(
+      `<div class="screen pane-screen">
+        <header class="pane-head">
+          <div><span class="eyebrow">SURVIVOR RECORD // PERSISTENT STATISTICS</span><h2>STATISTICS</h2></div>
+          <div class="pane-meta"><button class="btn ghost" type="button" data-action="back">${icon('close')} BACK <kbd>ESC</kbd></button></div>
+        </header>
+        <div class="stats-layout">
+          <section class="stat-grid">
+            ${cards.map((c) => `<div class="stat-card" style="--ac:${c.accent ?? '#c9d4df'}"><div class="stat-ico">${icon(c.icon)}</div><div class="stat-val">${c.value}</div><div class="stat-lab">${c.label}</div></div>`).join('')}
+          </section>
+          <section class="boss-record-wrap">
+            <div class="section-title"><span class="eyebrow">BOSS CODEX</span><h3>KILL RECORD</h3></div>
+            <div class="boss-records">${bossRows}</div>
+            <div class="stats-note"><i>${icon('info')}</i> Statistics and unlocks are stored locally on this device. Run-only upgrades, charms and consumables reset every deployment.</div>
+          </section>
+        </div>
+      </div>`,
+      'stats',
+    );
+  }
+
+  // ─────────────── settings ───────────────
+
+  showSettings() {
+    this.resetConfirm = false;
+    this.renderSettings();
+  }
+
+  private renderSettings() {
+    const p = this.game.profile;
+    const s = p.settings;
+    const range = (key: 'masterVolume' | 'sfxVolume' | 'ambienceVolume', label: string, desc: string) => `
+      <div class="set-row">
+        <div class="set-copy"><b>${label}</b><span>${desc}</span></div>
+        <div class="set-control range-wrap"><input type="range" min="0" max="100" step="1" value="${Math.round(s[key] * 100)}" data-setting-range="${key}" aria-label="${label}" /><span class="range-val">${Math.round(s[key] * 100)}%</span></div>
+      </div>`;
+    const toggle = (key: 'screenShake' | 'damageNumbers' | 'showMinimap', label: string, desc: string) => `
+      <div class="set-row">
+        <div class="set-copy"><b>${label}</b><span>${desc}</span></div>
+        <label class="switch"><input type="checkbox" data-setting-toggle="${key}" ${s[key] ? 'checked' : ''} aria-label="${label}" /><span class="switch-track"><i></i></span></label>
+      </div>`;
+    this.setOverlay(
+      `<div class="screen pane-screen settings-screen">
+        <header class="pane-head">
+          <div><span class="eyebrow">SYSTEM // CONFIGURATION</span><h2>SETTINGS</h2></div>
+          <div class="pane-meta"><button class="btn ghost" type="button" data-action="back">${icon('close')} BACK <kbd>ESC</kbd></button></div>
+        </header>
+        <div class="settings-layout">
+          <section class="settings-panel">
+            <div class="section-title"><span class="eyebrow">AUDIO</span><h3>SOUND</h3></div>
+            ${range('masterVolume', 'Master volume', 'Overall loudness of all game audio.')}
+            ${range('sfxVolume', 'Combat & effects', 'Weapons, hits, pickups, upgrades and bosses.')}
+            ${range('ambienceVolume', 'Ambience', 'City drone, rain, wind and storm atmosphere.')}
+            <div class="section-title spaced"><span class="eyebrow">DISPLAY & FEEDBACK</span><h3>GAMEPLAY</h3></div>
+            ${toggle('screenShake', 'Screen shake', 'Impact shake from explosions, bosses and heavy weapons.')}
+            ${toggle('damageNumbers', 'Damage numbers', 'Floating damage values on hit. Headshot callouts stay visible.')}
+            ${toggle('showMinimap', 'Minimap', 'Tactical city minimap in the bottom-right corner.')}
+          </section>
+          <section class="settings-side">
+            <div class="settings-panel">
+              <div class="section-title"><span class="eyebrow">CONTROLS</span><h3>FIELD MANUAL</h3></div>
+              <div class="controls-grid">
+                <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Move (or arrow keys)</span></div>
+                <div><kbd>LMB</kbd><span>Focus fire on threat nearest cursor</span></div>
+                <div><kbd>X</kbd><span>Hold to fire the secondary sidearm</span></div>
+                <div><kbd>R</kbd><span>Reload primary, then secondary</span></div>
+                <div><kbd>Q</kbd><span>Melee strike at nearest infected</span></div>
+                <div><kbd>E</kbd><span>Use utility at cursor</span></div>
+                <div><kbd>RMB</kbd><span>Alternate utility trigger</span></div>
+                <div><kbd>B</kbd><span>Open the Shop (run)</span></div>
+                <div><kbd>ESC</kbd><kbd>P</kbd><span>Pause / back</span></div>
+                <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><span>Select upgrade card</span></div>
+              </div>
+            </div>
+            <div class="settings-panel">
+              <div class="section-title"><span class="eyebrow">TRAINING</span><h3>TUTORIAL</h3></div>
+              <p class="settings-p">Replay the interactive tutorial at any time. It starts a fresh training run and teaches movement, auto-fire, reloading, pickups, charms, upgrades, the shop and the danger meter.</p>
+              <button class="btn primary" type="button" data-action="replay-tutorial">${icon('play')} REPLAY TUTORIAL</button>
+              <div class="danger-zone">
+                <h4>DANGER ZONE</h4>
+                <p>Reset all progress: coins, unlocks, loadout, statistics, tutorial completion and training ranks. Your settings are kept.</p>
+                ${this.resetConfirm
+                  ? `<div class="confirm-row"><button class="btn danger" type="button" data-action="reset-confirm">CONFIRM RESET</button><button class="btn ghost" type="button" data-action="reset-cancel">CANCEL</button></div>`
+                  : `<button class="btn ghost danger-ghost" type="button" data-action="reset-progress">RESET PROGRESS</button>`}
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>`,
+      'settings',
+    );
+    this.applySettings();
+  }
+
+  // ─────────────── pause ───────────────
+
+  showPause() {
+    const g = this.game;
+    const run = g.run;
+    if (!run) return;
+    const boss = g.enemies.find((e) => e.boss && !e.dead);
+    const d = g.difficulty;
+    this.setOverlay(
+      `<div class="screen modal-screen pause-screen">
+        <div class="modal-card pause-card">
+          <div class="modal-head"><span class="eyebrow">SIMULATION PAUSED</span><h2>PAUSED</h2>${run.mode === 'tutorial' ? '<span class="tut-badge">TUTORIAL</span>' : ''}</div>
+          <div class="pause-stats">
+            <div><span>SURVIVAL TIME</span><b>${formatTime(run.elapsed)}</b></div>
+            <div><span>DANGER</span><b style="color:${d.displayColor()}">${d.displayLabel()}</b></div>
+            <div><span>ELIMINATIONS</span><b>${fmt(run.kills)}</b></div>
+            <div><span>UPGRADES</span><b>${run.upgradeHistory.length}</b></div>
+          </div>
+          <div class="pause-buttons">
+            <button class="btn primary wide" type="button" data-action="resume">${icon('play')} RESUME <kbd>ESC</kbd></button>
+            ${run.mode === 'normal' ? `<button class="btn wide" type="button" data-action="pause-shop">${icon('shop')} SHOP <kbd>B</kbd></button>` : ''}
+            <button class="btn wide" type="button" data-action="pause-settings">${icon('settings')} SETTINGS</button>
+            <button class="btn wide" type="button" data-action="restart">${icon('reload')} RESTART RUN</button>
+            <button class="btn wide danger-ghost" type="button" data-action="to-menu">${icon('close')} MAIN MENU</button>
+          </div>
+          <div class="pause-foot">
+            <span><kbd>WASD</kbd> MOVE</span><span><kbd>LMB</kbd> FOCUS FIRE</span><span><kbd>R</kbd> RELOAD</span><span><kbd>Q</kbd> MELEE</span><span><kbd>E</kbd> UTILITY</span><span><kbd>X</kbd> SIDEARM</span>
+          </div>
+          ${boss ? `<div class="pause-boss">ACTIVE BOSS: <b style="color:${boss.boss!.def.accent}">${boss.boss!.def.name}</b></div>` : ''}
+        </div>
+      </div>`,
+      'paused',
+    );
+  }
+
+  // ─────────────── upgrades ───────────────
+
+  showUpgrade(cards: UpgradeCard[], rerollCount: number, scanner: boolean) {
+    const cardsHtml = cards.map((card, i) => {
+      const r = RARITIES[card.rarity];
+      return `<button class="up-card r-${card.rarity}" type="button" data-action="pick-upgrade" data-index="${i}" style="--rc:${r.color};--rg:${r.glow}">
+        <span class="up-edge"></span>
+        <span class="up-top"><span class="up-rarity"><i></i>${r.label}</span><span class="up-cat">${card.category}</span></span>
+        <span class="up-emblem"><span class="up-rays"></span><span class="up-disc">${icon(card.icon)}</span></span>
+        <span class="up-name">${escapeHtml(card.name)}</span>
+        <span class="up-desc">${escapeHtml(card.description)}</span>
+        <span class="up-effect">${escapeHtml(card.effect)}</span>
+        <span class="up-change"><small>ACTUAL CHANGE</small><b>${escapeHtml(card.change)}</b></span>
+        ${scanner ? `<span class="up-scan"><small>${icon('scanner')} UPGRADE SCANNER</small>${escapeHtml(card.scan)}</span>` : ''}
+        <span class="up-take"><span>TAKE UPGRADE</span><kbd>${i + 1}</kbd></span>
+      </button>`;
+    }).join('');
+    this.setOverlay(
+      `<div class="screen upgrade-screen">
+        <div class="up-head">
+          <div><span class="eyebrow">CHARM OVERLOAD // GAMEPLAY PAUSED</span><h2>CHOOSE AN UPGRADE</h2></div>
+          <p>Select exactly one card. Higher rarities are rarer and more powerful. Your choice applies immediately.</p>
+        </div>
+        <div class="up-cards">${cardsHtml}</div>
+        <div class="up-foot">
+          <button class="btn ghost" type="button" data-action="reroll-upgrade" ${rerollCount <= 0 ? 'disabled' : ''}>${icon('reroll')} REROLL <kbd>R</kbd> <span class="rr-count">${rerollCount} SECOND CHANCE${rerollCount === 1 ? '' : 'S'}</span></button>
+          <div class="up-legend">${(Object.keys(RARITIES) as Rarity[]).map((r) => `<span style="color:${RARITIES[r].color}"><i></i>${RARITIES[r].label}</span>`).join('')}</div>
+        </div>
+      </div>`,
+      'upgrade',
+    );
+  }
+
+  // ─────────────── death ───────────────
+
+  showDeath(summary: RunSummary, profile: Profile) {
+    this.hideBossCinematic();
+    const isTut = summary.mode === 'tutorial';
+    const statCards = [
+      { label: 'SURVIVAL TIME', value: formatTime(summary.time), icon: 'clock', accent: '#73dcff', big: true },
+      { label: 'ENEMIES ELIMINATED', value: fmt(summary.kills), icon: 'skull', accent: '#ff8a7a' },
+      { label: 'COINS EARNED', value: fmt(summary.coinsEarned), icon: 'coin', accent: '#ffd15a' },
+      { label: 'CHARMS COLLECTED', value: fmt(summary.charmsCollected), icon: 'charm', accent: '#72f0a6' },
+      { label: 'BOSSES DEFEATED', value: fmt(summary.bossesDefeated.length), icon: 'crown', accent: '#ffbe3b' },
+      { label: 'HEADSHOTS', value: fmt(summary.headshots), icon: 'crosshair', accent: '#ffdf9a' },
+    ];
+    const upgradesHtml = summary.upgrades.length
+      ? summary.upgrades.map((u) => `<span class="sum-up" style="--rc:${RARITIES[u.rarity].color}"><i></i>${escapeHtml(u.name)}${u.count > 1 ? ` ×${u.count}` : ''}<em>${RARITIES[u.rarity].label}</em></span>`).join('')
+      : '<span class="sum-empty">No upgrades installed.</span>';
+    const bossesHtml = summary.bossNames.length
+      ? summary.bossNames.map((n) => `<span class="sum-boss">${icon('crown')} ${escapeHtml(n)}</span>`).join('')
+      : '<span class="sum-empty">None. The bosses are still out there.</span>';
+    this.setOverlay(
+      `<div class="screen death-screen">
+        <div class="death-head">
+          <span class="eyebrow red"><span class="live-dot"></span> SIGNAL LOST // SURVIVOR DOWN</span>
+          <h1>${isTut ? 'TRAINING FAILED' : 'YOU DIED'}</h1>
+          <p>${summary.newBest ? '<b class="newbest">NEW PERSONAL BEST</b> — ' : ''}${isTut ? 'The simulation got the better of you. Regroup and try again.' : 'The Fallen City claims another. Your bank keeps every coin you earned.'}</p>
+        </div>
+        <div class="death-stat-grid">
+          ${statCards.map((c) => `<div class="death-stat ${c.big ? 'big' : ''}" style="--ac:${c.accent}"><div class="ds-ico">${icon(c.icon)}</div><b>${c.value}</b><span>${c.label}</span></div>`).join('')}
+        </div>
+        <div class="death-body">
+          <section class="death-summary">
+            <div class="section-title"><span class="eyebrow">RUN SUMMARY</span><h3>WHAT HAPPENED OUT THERE</h3></div>
+            <div class="sum-rows">
+              <div><span>Charm level reached</span><b>${summary.level + 1}</b></div>
+              <div><span>Upgrades installed</span><b>${summary.upgrades.reduce((a, u) => a + u.count, 0)}</b></div>
+              <div><span>Damage dealt</span><b>${fmt(summary.damageDealt)}</b></div>
+              <div><span>Damage taken</span><b>${fmt(summary.damageTaken)}</b></div>
+              <div><span>Personal best</span><b>${summary.bestTime > 0 ? formatTime(summary.bestTime) : '--:--'}</b></div>
+              <div><span>Bank after run</span><b class="gold">${icon('coin')} ${fmt(profile.coins)}</b></div>
+            </div>
+            <div class="sum-block"><h4>BOSSES DEFEATED</h4><div class="sum-bosses">${bossesHtml}</div></div>
+            <div class="sum-block"><h4>UPGRADE LOADOUT</h4><div class="sum-ups">${upgradesHtml}</div></div>
+          </section>
+          <section class="death-actions">
+            <button class="btn primary wide" type="button" data-action="restart">${icon('reload')} REDEPLOY <kbd>ENTER</kbd></button>
+            <button class="btn wide" type="button" data-action="death-shop">${icon('shop')} SPEND COINS IN SHOP</button>
+            <button class="btn wide ghost" type="button" data-action="to-menu">${icon('close')} MAIN MENU</button>
+            <div class="death-note"><i>${icon('info')}</i>${isTut ? 'Skip or complete the tutorial to unlock the full deployment.' : 'Coins, unlocks and training are permanent. Upgrades, charms and field supplies belong to a single run.'}</div>
+            <div class="death-quote">“The city does not remember your name. Only the bank remembers your coins.”</div>
+          </section>
+        </div>
+      </div>`,
+      'dead',
+    );
+  }
+
+  showTutorialComplete() {
+    this.hideBossCinematic();
+    this.setOverlay(
+      `<div class="screen modal-screen complete-screen">
+        <div class="modal-card complete-card">
+          <span class="eyebrow glow">TRAINING COMPLETE // CERTIFIED SURVIVOR</span>
+          <h2>YOU ARE READY</h2>
+          <p>You know how to move, let your weapon work, reload under pressure, collect supplies and charms, choose upgrades, spend coins and read the danger level.</p>
+          <div class="complete-keys">
+            <div><kbd>WASD</kbd><span>MOVE</span></div><div><kbd>LMB</kbd><span>FOCUS FIRE</span></div><div><kbd>R</kbd><span>RELOAD</span></div>
+            <div><kbd>Q</kbd><span>MELEE</span></div><div><kbd>E</kbd><span>UTILITY</span></div><div><kbd>B</kbd><span>SHOP</span></div>
+          </div>
+          <div class="complete-note"><i>${icon('info')}</i><span>The Fallen City starts calm. Stay mobile, manage your reserves and watch the danger meter climb toward <b>NIGHTMARE</b>.</span></div>
+          <div class="complete-actions">
+            <button class="btn primary wide" type="button" data-action="start-run">${icon('play')} DEPLOY TO THE FALLEN CITY <kbd>ENTER</kbd></button>
+            <button class="btn ghost" type="button" data-action="to-menu">MAIN MENU</button>
+          </div>
+        </div>
+      </div>`,
+      'tutorialComplete',
+    );
+  }
+
+  // ─────────────── tutorial panel, announce, toast ───────────────
+
+  showTutorial(info: TutorialInfo) {
+    this.tutorial = info;
+    const panel = this.$['tutorial-panel'];
+    if (!panel) return;
+    panel.classList.remove('hidden');
+    this.$['tut-step'].textContent = `STEP ${info.step + 1} / ${info.total}`;
+    this.$['tut-title'].textContent = info.title;
+    this.$['tut-text'].textContent = info.text;
+    this.$['tut-hint'].textContent = info.hint;
+    this.$['tut-dots'].innerHTML = Array.from({ length: info.total }, (_, i) => `<i class="${i < info.step ? 'done' : i === info.step ? 'active' : ''}"></i>`).join('');
+  }
+
+  hideTutorial() {
+    this.tutorial = null;
+    this.$['tutorial-panel']?.classList.add('hidden');
+  }
+
+  announce(kicker: string, title: string, subtitle: string, tone: 'area' | 'boss' | 'gold' | 'danger' | 'info' = 'area', duration = 2.6) {
+    const el = this.$['announce'];
+    if (!el) return;
+    // Any new banner takes ownership of the screen: never leave old boss letterbox bars behind.
+    this.hideBossCinematic();
+    this.$['announce-kicker'].textContent = kicker;
+    this.$['announce-title'].textContent = title;
+    this.$['announce-sub'].textContent = subtitle;
+    el.className = `announce tone-${tone}`;
+    // restart CSS animation
+    void el.offsetWidth;
+    el.classList.add('show');
+    if (this.announceTimer) window.clearTimeout(this.announceTimer);
+    const ms = Math.max(0.5, duration) * 1000;
+    this.bannerUntil = performance.now() + ms;
+    if (tone === 'boss') {
+      this.hud.classList.add('boss-cinematic');
+      this.$['boss-intro-bars']?.classList.remove('hidden');
+    }
+    this.announceTimer = window.setTimeout(() => {
+      el.classList.remove('show');
+      this.hideBossCinematic();
+    }, ms);
+  }
+
+  /** True while an announcement banner owns the screen (suppresses area callouts). */
+  isBannerActive() {
+    return performance.now() < this.bannerUntil;
+  }
+
+  hideBossCinematic() {
+    this.hud.classList.remove('boss-cinematic');
+    this.$['boss-intro-bars']?.classList.add('hidden');
+  }
+
+  toast(text: string, tone: 'info' | 'good' | 'warn' | 'danger' | 'gold' = 'info', iconName = 'info') {
+    const el = document.createElement('div');
+    el.className = `toast tone-${tone}`;
+    el.innerHTML = `<span class="toast-ico">${icon(iconName)}</span><span class="toast-text">${escapeHtml(text)}</span>`;
+    this.toastLayer.appendChild(el);
+    while (this.toastLayer.children.length > 4) this.toastLayer.firstElementChild?.remove();
+    window.setTimeout(() => {
+      el.classList.add('out');
+      window.setTimeout(() => el.remove(), 350);
+    }, 3800);
+  }
+
+  showHud(show: boolean) {
+    this.hud.classList.toggle('hidden', !show);
+  }
+
+  hideHud() {
+    this.showHud(false);
+  }
+
+  // ─────────────── events ───────────────
+
+  private onOverlayClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    const btn = target?.closest<HTMLElement>('[data-action]');
+    if (!btn || btn.hasAttribute('disabled')) return;
+    const action = btn.dataset.action;
+    const g = this.game;
+    g.audio.unlock();
+    switch (action) {
+      case 'play': g.startRun(); break;
+      case 'loadout': g.showScreen('loadout'); break;
+      case 'shop': g.showScreen('shop'); break;
+      case 'stats': g.showScreen('stats'); break;
+      case 'settings': g.showScreen('settings'); break;
+      case 'back':
+        if (this.overlay.dataset.screen === 'settings') g.closeSettings();
+        else g.enterMenu();
+        break;
+      case 'loadout-tab': {
+        const slot = btn.dataset.slot as SlotKey;
+        if (slot) {
+          this.loadoutTab = slot;
+          g.audio.play('click');
+          this.showLoadout();
+        }
+        break;
+      }
+      case 'equip': {
+        const slot = btn.dataset.slot as SlotKey;
+        const id = btn.dataset.id;
+        if (slot && id) g.equipFromLoadout(slot, id);
+        break;
+      }
+      case 'goto-shop':
+        this.shopCategory = 'armory';
+        g.showScreen('shop');
+        break;
+      case 'shop-cat': {
+        const cat = btn.dataset.cat as ShopCategory;
+        if (cat) {
+          this.shopCategory = cat;
+          g.audio.play('click');
+          this.showShop(this.shopInRun);
+        }
+        break;
+      }
+      case 'buy': {
+        const id = btn.dataset.id;
+        if (id) g.buyShopItem(id);
+        break;
+      }
+      case 'close-shop':
+        g.closeShop();
+        break;
+      case 'resume': g.resumeGame(); break;
+      case 'pause-shop': g.openShopInRun(); break;
+      case 'pause-settings': g.openSettings('paused'); break;
+      case 'restart': g.restartRun(); break;
+      case 'to-menu': g.exitToMenu(); break;
+      case 'pick-upgrade': {
+        const idx = Number(btn.dataset.index);
+        if (Number.isFinite(idx)) g.selectUpgrade(idx);
+        break;
+      }
+      case 'reroll-upgrade':
+        g.rerollUpgrade();
+        break;
+      case 'death-shop':
+        g.openShopFromDeath();
+        break;
+      case 'start-run':
+        g.startRun();
+        break;
+      case 'replay-tutorial':
+        g.startTutorial();
+        break;
+      case 'reset-progress':
+        this.resetConfirm = true;
+        g.audio.play('click');
+        this.renderSettings();
+        break;
+      case 'reset-cancel':
+        this.resetConfirm = false;
+        g.audio.play('click');
+        this.renderSettings();
+        break;
+      case 'reset-confirm':
+        g.resetProgress();
+        break;
+      default:
+        break;
+    }
+  }
+
+  private onOverlayInput(e: Event) {
+    const target = e.target as HTMLInputElement | null;
+    if (!target) return;
+    if (target.matches('[data-setting-range]')) {
+      const key = target.dataset.settingRange as 'masterVolume' | 'sfxVolume' | 'ambienceVolume';
+      this.game.setSetting(key, Number(target.value) / 100);
+      const out = target.parentElement?.querySelector<HTMLElement>('.range-val');
+      if (out) out.textContent = `${target.value}%`;
+    }
+  }
+
+  private onOverlayChange(e: Event) {
+    const target = e.target as HTMLInputElement | null;
+    if (!target) return;
+    if (target.matches('[data-setting-toggle]')) {
+      const key = target.dataset.settingToggle as 'screenShake' | 'damageNumbers' | 'showMinimap';
+      this.game.setSetting(key, target.checked);
+    }
+  }
+
+  // ─────────────── HUD live updates ───────────────
+
+  private setText(id: string, text: string) {
+    if (this.cache[id] === text) return;
+    this.cache[id] = text;
+    const el = this.$[id];
+    if (el) el.textContent = text;
+  }
+
+  private setHtml(id: string, html: string) {
+    if (this.cache[id] === html) return;
+    this.cache[id] = html;
+    const el = this.$[id];
+    if (el) el.innerHTML = html;
+  }
+
+  updateHud(game: Game) {
+    const run = game.run;
+    if (!run) return;
+    const p = game.player;
+    // Vitals
+    const hpPct = clamp(run.health / run.maxHealth, 0, 1);
+    const fill = this.$['hud-hp-fill'];
+    if (fill) {
+      fill.style.width = `${hpPct * 100}%`;
+      fill.classList.toggle('low', hpPct < 0.35);
+      fill.classList.toggle('mid', hpPct >= 0.35 && hpPct < 0.65);
+    }
+    this.setText('hud-hp-text', String(Math.ceil(run.health)));
+    const hpNum = this.$['hud-hp-text']?.parentElement;
+    if (hpNum) {
+      const small = hpNum.querySelector('small');
+      const t = `/ ${Math.round(run.maxHealth)}`;
+      if (small && small.textContent !== t) small.textContent = t;
+    }
+    const low = hpPct < 0.35;
+    if (this.$['hud-adrenaline']) {
+      const show = low && p.alive;
+      this.$['hud-adrenaline'].classList.toggle('hidden', !show);
+      this.setText('hud-adrenaline', run.stats.adrenalineMove > 0 ? `ADRENALINE +${Math.round(run.stats.adrenalineMove * 100)}%` : 'LOW HEALTH');
+    }
+
+    // Weather
+    const wIconKey = WEATHER_ICON[game.weather.target] ?? 'weatherClear';
+    const iconEl = this.$['hud-weather-icon'];
+    if (iconEl && this.iconCache['weather'] !== wIconKey) {
+      this.iconCache['weather'] = wIconKey;
+      iconEl.innerHTML = icon(wIconKey);
+    }
+    this.setText('hud-weather-label', game.weather.label);
+    this.setText('hud-weather-blurb', game.weather.blurb);
+
+    // Danger meter
+    const d = game.difficulty;
+    const dangerFill = clamp(d.displayFill(), 0.022, 1);
+    const dColor = d.displayColor();
+    const root = this.$['danger-root'];
+    if (root) {
+      root.style.setProperty('--dc', dColor);
+      root.classList.toggle('hot', dangerFill > 0.66);
+    }
+    const df = this.$['danger-fill'];
+    if (df) {
+      df.style.width = `${Math.max(2.2, dangerFill * 100)}%`;
+      df.style.background = `linear-gradient(90deg, ${dColor}aa, ${dColor})`;
+      df.style.boxShadow = `0 0 14px ${dColor}88`;
+    }
+    this.setText('danger-label', d.displayLabel());
+    this.setText('danger-pct', `${Math.round(dangerFill * 100)}%`);
+
+    // Boss bar
+    const boss = game.enemies.find((e) => e.boss && !e.dead);
+    const bossWrap = this.$['boss-wrap'];
+    if (boss && boss.boss) {
+      const b = boss.boss;
+      bossWrap?.classList.remove('hidden');
+      const pct = clamp(boss.hp / boss.maxHp, 0, 1);
+      const bf = this.$['boss-fill'];
+      if (bf) {
+        bf.style.width = `${pct * 100}%`;
+        bf.style.background = `linear-gradient(90deg, ${b.def.accent}cc, ${b.def.glow})`;
+      }
+      this.setText('boss-name', b.def.name);
+      this.setText('boss-title-tag', b.def.title);
+      this.setText('boss-phase', `PHASE ${b.phase} / ${b.maxPhase}`);
+      this.setText('boss-ability', `${b.def.abilityName}  ·  ${b.def.subtitle}`);
+      const segKey = `${b.id}:${b.maxPhase}`;
+      if (this.bossSegKey !== segKey) {
+        this.bossSegKey = segKey;
+        const marks = b.maxPhase === 3 ? [33, 66] : [50];
+        const segs = this.$['boss-segs'];
+        if (segs) {
+          segs.innerHTML = marks.map((m) => `<i style="left:${m}%"></i>`).join('');
+        }
+      }
+      bossWrap?.classList.toggle('enraged', b.phase >= 2);
+    } else {
+      bossWrap?.classList.add('hidden');
+      if (this.bossSegKey) this.bossSegKey = '';
+    }
+
+    // Timer / coins / kills / next boss
+    this.setText('hud-timer', formatTime(run.elapsed));
+    this.setText('hud-coins', fmt(game.profile.coins));
+    this.setText('hud-kills', fmt(run.kills));
+    const nextEl = this.$['hud-next-boss'];
+    if (nextEl) {
+      if (run.mode === 'tutorial') {
+        this.setText('hud-next-boss', 'TRAINING SIMULATION');
+      } else if (boss) {
+        this.setText('hud-next-boss', 'BOSS ENCOUNTER ACTIVE');
+      } else {
+        const entry = bossEntryAt(game.bossScheduleIndex);
+        const remain = Math.max(0, entry.time - run.elapsed);
+        this.setText('hud-next-boss', `NEXT BOSS  ${formatTime(remain)}  ·  ${BOSS_DEFS[entry.boss].name}${entry.cycle > 0 ? ` · CYCLE ${entry.cycle + 1}` : ''}`);
+      }
+    }
+
+    // Charm bar
+    const charmPct = clamp(run.charmProgress / Math.max(1, run.charmGoal), 0, 1);
+    const cf = this.$['charm-fill'];
+    if (cf) cf.style.width = `${charmPct * 100}%`;
+    this.setText('charm-text', `${Math.floor(run.charmProgress)} / ${run.charmGoal}`);
+    this.setText('charm-level', `LV ${run.charmLevel + 1}`);
+    this.$['charm-row']?.classList.toggle('ready', run.pendingUpgrades > 0);
+
+    // Slot chips + weapon card
+    const cur = run.currentGun;
+    const slot = run[cur];
+    const rt = run.guns![cur];
+    const chipKey = [
+      run.primary.weaponId, run.primary.mag, run.primary.reserve, run.primary.reloading ? 1 : 0,
+      run.secondary.weaponId, run.secondary.mag, run.secondary.reserve, run.secondary.reloading ? 1 : 0,
+      run.melee.weaponId, run.melee.charges, Math.floor(run.melee.chargeTimer * 4),
+      run.utility.weaponId, run.utility.charges, cur,
+    ].join('|');
+    if (this.cache['chips'] !== chipKey) {
+      this.cache['chips'] = chipKey;
+      const chip = (key: 'primary' | 'secondary' | 'melee' | 'utility', label: string, hotkey: string, active: boolean) => {
+        const cs = run[key];
+        const cdef = WEAPONS[cs.weaponId];
+        let ammo = '';
+        if (key === 'primary' || key === 'secondary') {
+          const gs = run[key];
+          if (gs.reloading) ammo = `<em class="reloading">RELOAD</em>`;
+          else ammo = `<b>${gs.mag}</b><span>/${gs.reserve}</span>`;
+        } else if (key === 'melee') {
+          ammo = `<b>${run.melee.charges}</b><span>/${run.melee.maxCharges}</span>`;
+        } else {
+          ammo = `<b>${run.utility.charges}</b><span>/${run.utility.maxCharges}</span>`;
+        }
+        return `<div class="slot-chip ${active ? 'active' : ''} ${key}">
+          <span class="sc-key">${hotkey}</span>
+          <span class="sc-ic">${icon(cdef.icon)}</span>
+          <span class="sc-body"><small>${label}</small><b class="sc-name">${escapeHtml(cdef.name)}</b></span>
+          <span class="sc-ammo">${ammo}</span>
+        </div>`;
+      };
+      this.$['slot-chips'].innerHTML =
+        chip('primary', 'PRIMARY', 'AUTO', cur === 'primary') +
+        chip('secondary', 'SECONDARY', 'AUTO', cur === 'secondary') +
+        chip('melee', 'MELEE', 'Q', false) +
+        chip('utility', 'UTILITY', 'E', false);
+    }
+    if (this.iconCache['wcicon'] !== rt.def.icon) {
+      this.iconCache['wcicon'] = rt.def.icon;
+      if (this.$['wc-icon']) this.$['wc-icon'].innerHTML = icon(rt.def.icon);
+    }
+    this.setText('wc-slot', `${SLOT_LABELS[cur]} // ${rt.def.codename}`);
+    this.setText('wc-name', rt.def.name.toUpperCase());
+    const tagKey = `${Math.round(run.stats.headshotChance * 100)}|${run.stats.headshotDamageMult.toFixed(2)}|${rt.projectiles}|${rt.pierce}|${rt.chain}|${rt.explodeRadius}|${rt.burst}`;
+    if (this.cache['wctags'] !== tagKey) {
+      this.cache['wctags'] = tagKey;
+      const tags: string[] = [];
+      tags.push(`HEADSHOT ${Math.round(run.stats.headshotChance * 100)}%`);
+      tags.push(`HS ×${run.stats.headshotDamageMult.toFixed(2)}`);
+      if (rt.projectiles > 1) tags.push(`${rt.projectiles} PROJ`);
+      if (rt.pierce > 0) tags.push(`PIERCE ${rt.pierce}`);
+      if (rt.chain > 0) tags.push(`CHAIN ${rt.chain}`);
+      if (rt.explodeRadius > 0) tags.push('EXPLOSIVE');
+      if (rt.burst > 1) tags.push(`${rt.burst}-ROUND BURST`);
+      if (run.stats.ammoFreeChance > 0) tags.push(`SAVE ${Math.round(run.stats.ammoFreeChance * 100)}% AMMO`);
+      this.$['wc-tags'].innerHTML = tags.map((t, i) => `<span class="${i < 2 ? 'hl' : ''}">${t}</span>`).join('');
+    }
+    const magEl = this.$['wc-mag'];
+    if (magEl) {
+      const t = String(slot.mag);
+      if (this.cache['wcmag'] !== t) { this.cache['wcmag'] = t; magEl.textContent = t; }
+      magEl.classList.toggle('low', slot.mag <= Math.max(1, Math.ceil(slot.maxMag * 0.2)));
+      magEl.classList.toggle('empty', slot.mag === 0);
+    }
+    this.setText('wc-reserve', `/ ${slot.reserve}`);
+    const rl = this.$['wc-reload'];
+    const rfill = this.$['wc-reload-fill'];
+    const rtext = this.$['wc-reload-text'];
+    if (rl && rfill && rtext) {
+      rl.classList.toggle('reloading', slot.reloading);
+      rl.classList.toggle('empty', !slot.reloading && slot.mag === 0);
+      if (slot.reloading) {
+        const prog = 1 - clamp(slot.reloadTimer / Math.max(0.01, slot.reloadDuration), 0, 1);
+        rfill.style.width = `${prog * 100}%`;
+        this.setText('wc-reload-text', `RELOADING · ${Math.max(0, slot.reloadTimer).toFixed(1)}s`);
+      } else {
+        rfill.style.width = `${slot.mag === 0 ? 0 : 100}%`;
+        if (slot.mag === 0 && slot.reserve === 0) this.setText('wc-reload-text', 'OUT OF AMMO — RELOAD OR SWITCH GEAR');
+        else if (slot.mag === 0) this.setText('wc-reload-text', 'EMPTY — PRESS R TO RELOAD');
+        else if (slot.mag < slot.maxMag) this.setText('wc-reload-text', `R — RELOAD  ·  ${slot.mag} / ${slot.maxMag}`);
+        else this.setText('wc-reload-text', 'MAGAZINE FULL  ·  R — RELOAD');
+      }
+    }
+
+    // Minimap
+    const showMap = game.profile.settings.showMinimap;
+    const br = this.$['hud-br'];
+    if (br) br.style.display = showMap ? '' : 'none';
+    this.minimapTimer -= game.lastDt;
+    if (showMap && this.minimapCtx && this.minimapTimer <= 0 && this.overlay.dataset.screen !== 'settings') {
+      this.minimapTimer = 0.08;
+      this.drawMinimap(game);
+    }
+    const dist = districtAt(game.world, p.x, p.y);
+    this.setText('minimap-district', dist.name);
+  }
+
+  private buildMinimapBase() {
+    const c = document.createElement('canvas');
+    c.width = 360;
+    c.height = 246;
+    const g = c.getContext('2d');
+    if (!g) return;
+    const sx = 360 / this.game.world.w;
+    const sy = 246 / this.game.world.h;
+    g.fillStyle = '#0a0f16';
+    g.fillRect(0, 0, 360, 246);
+    for (const d of this.game.world.districts) {
+      g.fillStyle = d.area === 'park' ? 'rgba(57,121,88,0.36)' : d.area === 'evac' ? 'rgba(116,126,88,0.28)' : d.area === 'medical' ? 'rgba(62,130,158,0.25)' : d.area === 'commercial' ? 'rgba(150,108,62,0.26)' : d.area === 'industrial' ? 'rgba(124,98,68,0.24)' : 'rgba(92,112,132,0.25)';
+      g.fillRect(d.x * sx, d.y * sy, d.w * sx, d.h * sy);
+      g.strokeStyle = 'rgba(180,205,225,0.2)';
+      g.lineWidth = 1;
+      g.strokeRect(d.x * sx + 0.5, d.y * sy + 0.5, d.w * sx - 1, d.h * sy - 1);
+    }
+    for (const b of this.game.world.buildings) {
+      g.fillStyle = 'rgba(9,13,18,0.92)';
+      g.fillRect(b.x * sx, b.y * sy, Math.max(2, b.w * sx), Math.max(2, b.h * sy));
+      g.strokeStyle = 'rgba(120,140,160,0.35)';
+      g.strokeRect(b.x * sx + 0.5, b.y * sy + 0.5, Math.max(2, b.w * sx) - 1, Math.max(2, b.h * sy) - 1);
+    }
+    for (const v of this.game.world.vehicles) {
+      g.fillStyle = 'rgba(110,130,150,0.4)';
+      const swapped = Math.abs(Math.cos(v.rot)) < 0.5;
+      const w = (swapped ? v.h : v.w) * sx;
+      const h = (swapped ? v.w : v.h) * sy;
+      g.fillRect(v.x * sx - w / 2, v.y * sy - h / 2, Math.max(1.5, w), Math.max(1.5, h));
+    }
+    // road center hint
+    g.strokeStyle = 'rgba(220,195,110,0.18)';
+    g.setLineDash([3, 4]);
+    g.beginPath(); g.moveTo(0, 1070 * sy); g.lineTo(360, 1070 * sy); g.moveTo(1100 * sx, 0); g.lineTo(1100 * sx, 246); g.moveTo(2205 * sx, 0); g.lineTo(2205 * sx, 246); g.stroke();
+    g.setLineDash([]);
+    this.minimapImage = c;
+  }
+
+  private drawMinimap(game: Game) {
+    const g = this.minimapCtx;
+    if (!g || !this.minimapImage) return;
+    const W = 360;
+    const H = 246;
+    const sx = W / game.world.w;
+    const sy = H / game.world.h;
+    g.clearRect(0, 0, W, H);
+    g.drawImage(this.minimapImage, 0, 0);
+    // District labels
+    g.font = '700 9px "JetBrains Mono", monospace';
+    g.fillStyle = 'rgba(185,205,220,0.4)';
+    g.textAlign = 'center';
+    for (const d of game.world.districts) {
+      g.fillText(d.name.split(' ')[0], (d.x + d.w / 2) * sx, (d.y + d.h / 2) * sy + 3);
+    }
+    // Pickups
+    for (const pk of game.pickups) {
+      if (pk.kind === 'coin') continue;
+      g.fillStyle = pk.kind === 'health' ? '#7af0b4' : pk.kind === 'ammo' ? '#ffd48a' : pk.kind === 'charm_gold' ? '#ffd24a' : pk.kind === 'charm_red' ? '#ff5e6a' : '#6cf09a';
+      g.beginPath(); g.arc(pk.x * sx, pk.y * sy, 1.8, 0, Math.PI * 2); g.fill();
+    }
+    // Enemies
+    for (const e of game.enemies) {
+      if (e.dead) continue;
+      if (e.boss) {
+        g.fillStyle = e.boss.def.accent;
+        g.beginPath(); g.arc(e.x * sx, e.y * sy, 5.5, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = '#ffffff'; g.lineWidth = 1.4; g.stroke();
+      } else if (e.kind === 'elite') {
+        g.fillStyle = '#ffcf5a';
+        g.beginPath(); g.arc(e.x * sx, e.y * sy, 3.4, 0, Math.PI * 2); g.fill();
+      } else if (e.kind === 'egg') {
+        g.fillStyle = '#ff6ec7';
+        g.fillRect(e.x * sx - 2, e.y * sy - 2, 4, 4);
+      } else {
+        g.fillStyle = '#ff5a52';
+        g.beginPath(); g.arc(e.x * sx, e.y * sy, 2.2, 0, Math.PI * 2); g.fill();
+      }
+    }
+    // Player
+    const p = game.player;
+    const px = p.x * sx;
+    const py = p.y * sy;
+    const pulse = 0.5 + 0.5 * Math.sin(game.time * 5);
+    g.strokeStyle = `rgba(120,225,255,${0.3 + pulse * 0.35})`;
+    g.lineWidth = 1.8;
+    g.beginPath(); g.arc(px, py, 7 + pulse * 4, 0, Math.PI * 2); g.stroke();
+    g.save();
+    g.translate(px, py);
+    g.rotate(p.aimAngle);
+    g.fillStyle = '#9feaff';
+    g.beginPath(); g.moveTo(7, 0); g.lineTo(-4, -4.5); g.lineTo(-1.5, 0); g.lineTo(-4, 4.5); g.closePath(); g.fill();
+    g.strokeStyle = 'rgba(6,12,18,0.9)'; g.lineWidth = 1.2; g.stroke();
+    g.restore();
+    // Viewport bounds
+    const vw = game.cam.viewW * sx;
+    const vh = game.cam.viewH * sy;
+    g.strokeStyle = 'rgba(200,225,240,0.16)';
+    g.lineWidth = 1;
+    g.strokeRect(game.cam.x * sx - vw / 2, game.cam.y * sy - vh / 2, vw, vh);
+    // frame corners
+    g.strokeStyle = 'rgba(150,220,255,0.5)';
+    g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(4, 14); g.lineTo(4, 4); g.lineTo(14, 4); g.moveTo(W - 14, 4); g.lineTo(W - 4, 4); g.lineTo(W - 4, 14); g.stroke();
+  }
+}

@@ -1,0 +1,245 @@
+import type { Profile } from '../core/storage';
+import { MAX_HEADSHOT_CHANCE, baseHeadshotChance, trainingCost, TRAINING_MAX_RANK, TRAINING_STEP } from '../core/storage';
+import { WEAPON_LIST, WEAPONS, SLOT_LABELS } from './weapons';
+import type { RunState } from '../game/run';
+import { rarityWeights } from './upgrades';
+
+export type ShopCategory = 'armory' | 'supply' | 'relics' | 'training';
+
+export interface ShopItem {
+  id: string;
+  category: ShopCategory;
+  name: string;
+  subtitle: string;
+  description: string;
+  icon: string;
+  weaponId?: string;
+  tags: string[];
+}
+
+export const SHOP_CATEGORIES: { id: ShopCategory; label: string; blurb: string }[] = [
+  { id: 'armory', label: 'ARMORY', blurb: 'Weapons stay yours forever.' },
+  { id: 'training', label: 'TRAINING', blurb: 'Permanent headshot training.' },
+  { id: 'supply', label: 'FIELD SUPPLY', blurb: 'Run-only supplies for this run.' },
+  { id: 'relics', label: 'RELICS', blurb: 'Run-only luck and upgrade tools.' },
+];
+
+export const SHOP_ITEMS: ShopItem[] = [
+  ...WEAPON_LIST.filter((w) => w.price > 0).map((w) => ({
+    id: `weapon:${w.id}`,
+    category: 'armory' as ShopCategory,
+    name: w.name,
+    subtitle: `${SLOT_LABELS[w.slot]} // ${w.codename}`,
+    description: `${w.tagline} ${w.description}`,
+    icon: w.icon,
+    weaponId: w.id,
+    tags: [SLOT_LABELS[w.slot], w.rarity.toUpperCase()],
+  })),
+  {
+    id: 'relic:lucky_coin', category: 'relics', name: 'Lucky Coin', subtitle: 'RARITY RELIC',
+    description: 'Slightly increases the probability of receiving Rare upgrades. Stacks diminish against higher rarities. Never guarantees a rarity.',
+    icon: 'coin', tags: ['RARE WEIGHT +35%', 'MAX 5', 'RUN ONLY'],
+  },
+  {
+    id: 'relic:fortune_eye', category: 'relics', name: "Fortune's Eye", subtitle: 'RARITY RELIC',
+    description: 'Improves the probability of receiving Epic upgrades. Stacks additively on the Epic roll weight. Never guarantees a rarity.',
+    icon: 'eye', tags: ['EPIC WEIGHT +55%', 'MAX 3', 'RUN ONLY'],
+  },
+  {
+    id: 'relic:golden_ticket', category: 'relics', name: 'Golden Ticket', subtitle: 'RARITY RELIC',
+    description: 'Improves the probability of receiving Legendary upgrades and slightly lifts Mythic odds. Never guarantees a rarity.',
+    icon: 'ticket', tags: ['LEGENDARY +85%', 'MYTHIC +15%', 'MAX 2'],
+  },
+  {
+    id: 'relic:second_chance', category: 'relics', name: 'Second Chance', subtitle: 'REROLL TOKEN',
+    description: 'Allows you to reroll an upgrade selection once. Consumed when used on the upgrade screen.',
+    icon: 'reroll', tags: ['+1 REROLL', 'MAX 5', 'RUN ONLY'],
+  },
+  {
+    id: 'relic:collector_lens', category: 'relics', name: "Collector's Lens", subtitle: 'CHARM RELIC',
+    description: 'Slightly increases the value of every charm you pick up, filling the progression bar faster.',
+    icon: 'lens', tags: ['CHARM VALUE +15%', 'MAX 5', 'RUN ONLY'],
+  },
+  {
+    id: 'relic:upgrade_scanner', category: 'relics', name: 'Upgrade Scanner', subtitle: 'ANALYSIS MODULE',
+    description: 'Reveals additional analysis on every upgrade card: exact breakpoints, caps and interactions.',
+    icon: 'scanner', tags: ['CARD ANALYSIS', 'ONCE PER RUN', 'RUN ONLY'],
+  },
+  {
+    id: 'supply:primary_ammo', category: 'supply', name: 'Primary Rounds', subtitle: 'AMMUNITION',
+    description: 'Restores 50% of your primary weapon reserve capacity.',
+    icon: 'ammo', tags: ['PRIMARY RESERVE +50%', 'RUN ONLY'],
+  },
+  {
+    id: 'supply:secondary_ammo', category: 'supply', name: 'Sidearm Rounds', subtitle: 'AMMUNITION',
+    description: 'Restores 50% of your secondary weapon reserve capacity.',
+    icon: 'ammo', tags: ['SECONDARY RESERVE +50%', 'RUN ONLY'],
+  },
+  {
+    id: 'supply:ammo_crate', category: 'supply', name: 'Field Ammo Crate', subtitle: 'SUPPLY CACHE',
+    description: 'Restores 50% of both reserves and adds 1 charge to your equipped utility.',
+    icon: 'ammo', tags: ['BOTH RESERVES +50%', 'UTILITY +1', 'RUN ONLY'],
+  },
+  {
+    id: 'supply:full_resupply', category: 'supply', name: 'Full Resupply', subtitle: 'SUPPLY CACHE',
+    description: 'Tops up primary and secondary reserves to maximum and refills all utility charges.',
+    icon: 'ammo', tags: ['FULL RESERVES', 'FULL UTILITY', 'RUN ONLY'],
+  },
+  {
+    id: 'supply:med_gel', category: 'supply', name: 'Emergency Med Gel', subtitle: 'MEDICAL',
+    description: 'Restores 35 health immediately. Cannot exceed maximum health.',
+    icon: 'medkit', tags: ['HEAL 35 HP', 'RUN ONLY'],
+  },
+  {
+    id: 'supply:weapon_tuning', category: 'supply', name: 'Weapon Tuning Kit', subtitle: 'WEAPON UPGRADE',
+    description: 'Field-tunes every weapon for this run: +10% damage and +4% fire rate. Stacks up to 3 times; the price rises with each kit.',
+    icon: 'wrench', tags: ['DAMAGE +10%', 'FIRE RATE +4%', 'RUN ONLY'],
+  },
+  {
+    id: 'supply:marksman', category: 'supply', name: "Marksman's Eye", subtitle: 'FIELD TRAINING',
+    description: 'Permanently for this run: +3% headshot chance. Price rises with each purchase; capped at 90%.',
+    icon: 'crosshair', tags: ['HEADSHOT +3%', 'ESCALATING COST', 'RUN ONLY'],
+  },
+  {
+    id: 'supply:utility_charge', category: 'supply', name: 'Utility Charge', subtitle: 'ORDNANCE',
+    description: 'Adds 1 charge to your equipped utility. Can exceed the normal capacity by up to 3.',
+    icon: 'utility', tags: ['UTILITY +1', 'RUN ONLY'],
+  },
+  {
+    id: 'training:headshot', category: 'training', name: 'Marksman Training', subtitle: 'PERMANENT PROGRESSION',
+    description: 'Permanent +3% starting headshot chance. Ten ranks available. Cost rises steeply with each rank.',
+    icon: 'crosshair', tags: ['PERMANENT +3%', 'MAX 10 RANKS'],
+  },
+];
+
+const byId = Object.fromEntries(SHOP_ITEMS.map((i) => [i.id, i]));
+export const getShopItem = (id: string) => byId[id];
+
+export interface ShopView {
+  price: number;
+  owned: boolean;
+  maxed: boolean;
+  disabled: boolean;
+  reason: string;
+  count: number; // e.g. owned stacks
+  effectNow: string;
+  levelText: string;
+}
+
+const relicMax: Record<string, number> = {
+  'relic:lucky_coin': 5, 'relic:fortune_eye': 3, 'relic:golden_ticket': 2, 'relic:second_chance': 5,
+  'relic:collector_lens': 5, 'relic:upgrade_scanner': 1,
+};
+
+const runSupplyApplies = (run: RunState | null, inRunShop: boolean): run is RunState => !!run && (run.mode === 'normal' || (run.mode === 'tutorial' && inRunShop));
+
+export const getShopView = (item: ShopItem, profile: Profile, run: RunState | null, inRunShop: boolean): ShopView => {
+  const base: ShopView = { price: 0, owned: false, maxed: false, disabled: false, reason: '', count: 0, effectNow: '', levelText: '' };
+  const canRun = runSupplyApplies(run, inRunShop);
+  const runOnlyReason = !canRun ? 'Available during an active run' : !inRunShop ? 'Open the shop in a run to buy' : '';
+
+  if (item.weaponId) {
+    const def = WEAPONS[item.weaponId];
+    const owned = profile.unlockedWeapons.includes(item.weaponId);
+    return {
+      ...base, price: def.price, owned, disabled: owned || profile.coins < def.price, count: owned ? 1 : 0,
+      reason: owned ? 'Unlocked' : profile.coins < def.price ? 'Not enough coins' : '',
+      effectNow: owned ? 'Unlocked — equip it in Loadout' : 'Permanent unlock',
+      levelText: owned ? 'OWNED' : 'UNLOCK',
+    };
+  }
+  if (item.id === 'training:headshot') {
+    const rank = profile.headshotTraining;
+    const maxed = rank >= TRAINING_MAX_RANK;
+    const price = trainingCost(rank);
+    return {
+      ...base, price, owned: rank > 0, maxed, disabled: maxed || profile.coins < price, count: rank,
+      reason: maxed ? 'Maximum rank' : profile.coins < price ? 'Not enough coins' : '',
+      effectNow: `Starting headshot chance: ${Math.round(baseHeadshotChance(profile) * 100)}%${maxed ? '' : ` → ${Math.round(Math.min(MAX_HEADSHOT_CHANCE, baseHeadshotChance(profile) + TRAINING_STEP) * 100)}%`}`,
+      levelText: `RANK ${rank} / ${TRAINING_MAX_RANK}`,
+    };
+  }
+
+  // Run-only items (relics & supply)
+  if (item.category === 'relics') {
+    const cnt = run ? Number(run.modifiers[
+      item.id === 'relic:lucky_coin' ? 'luckyCoin' : item.id === 'relic:fortune_eye' ? 'fortuneEye' : item.id === 'relic:golden_ticket' ? 'goldenTicket' : item.id === 'relic:second_chance' ? 'secondChances' : item.id === 'relic:collector_lens' ? 'collectorLens' : 'scanner'
+    ] ?? 0) : 0;
+    const max = relicMax[item.id] ?? 1;
+    const prices: Record<string, number[]> = {
+      'relic:lucky_coin': [90, 130, 170, 210, 250],
+      'relic:fortune_eye': [150, 210, 270],
+      'relic:golden_ticket': [260, 360],
+      'relic:second_chance': [120, 160, 200, 240, 280],
+      'relic:collector_lens': [130, 180, 230, 280, 330],
+      'relic:upgrade_scanner': [100],
+    };
+    const price = (prices[item.id] ?? [100])[Math.min(cnt, (prices[item.id] ?? [100]).length - 1)];
+    const maxed = cnt >= max;
+    let effectNow = '';
+    if (run) {
+      const w = rarityWeights(run.modifiers);
+      effectNow = `Current odds — Rare ${(w.rare * 100).toFixed(1)}% · Epic ${(w.epic * 100).toFixed(1)}% · Legendary ${(w.legendary * 100).toFixed(1)}% · Mythic ${(w.mythic * 100).toFixed(2)}%`;
+    }
+    return {
+      ...base, price, maxed, owned: cnt > 0, count: cnt, disabled: !!runOnlyReason || maxed || profile.coins < price,
+      reason: runOnlyReason || (maxed ? 'Maximum stacks owned' : profile.coins < price ? 'Not enough coins' : ''),
+      effectNow, levelText: `OWNED ${cnt} / ${max}`,
+    };
+  }
+
+  // supplies
+  const prices: Record<string, number> = {
+    'supply:primary_ammo': 55, 'supply:secondary_ammo': 40, 'supply:ammo_crate': 85, 'supply:full_resupply': 170,
+    'supply:med_gel': 55, 'supply:weapon_tuning': 140, 'supply:marksman': 110, 'supply:utility_charge': 35,
+  };
+  let price = prices[item.id] ?? 50;
+  let maxed = false;
+  let effectNow = '';
+  let disabled = !!runOnlyReason;
+  let reason = runOnlyReason;
+  let levelText = 'SUPPLY';
+  if (canRun) {
+    const p = run.primary;
+    const s = run.secondary;
+    const u = run.utility;
+    if (item.id === 'supply:primary_ammo') {
+      effectNow = `Primary reserve ${p.reserve} / ${p.maxReserve}`;
+      if (p.reserve >= p.maxReserve) { disabled = true; reason = 'Reserve is full'; }
+    } else if (item.id === 'supply:secondary_ammo') {
+      effectNow = `Secondary reserve ${s.reserve} / ${s.maxReserve}`;
+      if (s.reserve >= s.maxReserve) { disabled = true; reason = 'Reserve is full'; }
+    } else if (item.id === 'supply:ammo_crate') {
+      effectNow = `Primary ${p.reserve}/${p.maxReserve} · Secondary ${s.reserve}/${s.maxReserve} · Utility ${u.charges}/${u.maxCharges}`;
+      if (p.reserve >= p.maxReserve && s.reserve >= s.maxReserve && u.charges >= u.maxCharges) { disabled = true; reason = 'All supplies are full'; }
+    } else if (item.id === 'supply:full_resupply') {
+      effectNow = `Primary ${p.reserve}/${p.maxReserve} · Secondary ${s.reserve}/${s.maxReserve} · Utility ${u.charges}/${u.maxCharges}`;
+      if (p.reserve >= p.maxReserve && s.reserve >= s.maxReserve && u.charges >= u.maxCharges) { disabled = true; reason = 'All supplies are full'; }
+    } else if (item.id === 'supply:med_gel') {
+      effectNow = `Health ${Math.ceil(run.health)} / ${run.maxHealth}`;
+      if (run.health >= run.maxHealth) { disabled = true; reason = 'Health is full'; }
+    } else if (item.id === 'supply:weapon_tuning') {
+      const cnt = run.modifiers.weaponTuning;
+      price = 140 + 60 * cnt;
+      maxed = cnt >= 3;
+      const next = Math.min(3, cnt + (maxed ? 0 : 1));
+      effectNow = `All weapons: damage ×${(1 + 0.10 * next).toFixed(2)} · fire rate ×${(1 + 0.04 * next).toFixed(2)}`;
+      levelText = `KITS ${cnt} / 3`;
+      if (maxed) { disabled = true; reason = 'Maximum tuning stacks owned'; }
+    } else if (item.id === 'supply:marksman') {
+      const cnt = run.modifiers.marksman;
+      price = 110 + 60 * cnt;
+      maxed = cnt >= 12 || run.stats.headshotChance >= MAX_HEADSHOT_CHANCE;
+      effectNow = `Headshot chance ${Math.round(run.stats.headshotChance * 100)}% → ${Math.round(Math.min(MAX_HEADSHOT_CHANCE, run.stats.headshotChance + 0.03) * 100)}%`;
+      levelText = `BOUGHT ${cnt} THIS RUN`;
+      if (maxed) { disabled = true; reason = 'Headshot chance is at maximum'; }
+    } else if (item.id === 'supply:utility_charge') {
+      price = 35 + 10 * Math.min(3, u.charges - u.maxCharges + 3);
+      effectNow = `Utility charges ${u.charges} / ${u.maxCharges} (+3 max)`;
+      if (u.charges >= u.maxCharges + 3) { maxed = true; disabled = true; reason = 'Utility belt is full'; }
+      levelText = `HELD ${u.charges} / ${u.maxCharges + 3}`;
+    }
+    if (!disabled && profile.coins < price) { disabled = true; reason = 'Not enough coins'; }
+  }
+  return { ...base, price, maxed, disabled, reason, effectNow, levelText, count: run?.purchases[item.id] ?? 0 };
+};
