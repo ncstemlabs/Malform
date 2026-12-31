@@ -1690,3 +1690,119 @@ html[data-touch="true"] .wc-mode { display: inline; font-size: 7px; letter-spaci
   html[data-touch="true"] .ult-panel { padding: 3px 6px 4px; }
   html[data-touch="true"] .ult-head { margin-bottom: 2px; }
 }
+
+/* ═══════════════ 1.3.1 — weapon slot picking, real bestiary art, powerups and HUD tour ═══════════════ */
+/* Slot cards are real buttons: click or tap to pick a weapon slot. Melee never shows ammo. */
+button.slot-chip {
+  appearance: none; -webkit-appearance: none; font: inherit; color: inherit; text-align: left; cursor: pointer;
+  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+button.slot-chip:hover { border-color: rgba(190, 225, 245, 0.34); background: linear-gradient(180deg, rgba(16, 25, 36, 0.9), rgba(8, 13, 20, 0.92)); }
+button.slot-chip:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+.slot-chip.melee .sc-ammo { display: none; }
+
+/* Briefing layout: stacked tip boxes + real sprite canvases */
+.brief-body { display: flex; flex-direction: column; gap: 10px; }
+.bc-art {
+  height: 104px; display: flex; align-items: center; justify-content: center;
+  background: radial-gradient(ellipse at 50% 72%, color-mix(in srgb, var(--gl) 22%, transparent), transparent 72%);
+}
+.bc-art i { display: none; }
+.bc-canvas { width: 100%; height: 100%; display: block; animation: bcBob 2.8s ease-in-out infinite alternate; }
+@keyframes bcBob { from { transform: translateY(1px); } to { transform: translateY(-3px); } }
+.brief-powerups .bestiary-card { gap: 6px; }
+.brief-powerups .bc-behavior { min-height: 46px; }
+
+/* Guided HUD tour: spotlight cut-out + bouncing label + callout with a delayed Continue button */
+.tut-tour { position: absolute; inset: 0; z-index: 36; pointer-events: none; }
+.tt-spot {
+  position: absolute; border: 2px solid #9feaff; border-radius: 8px; pointer-events: none;
+  box-shadow: 0 0 0 9999px rgba(2, 5, 9, 0.72);
+}
+.tt-spot::before {
+  content: ''; position: absolute; inset: -2px; border: 2px solid #dff8ff; border-radius: 10px; pointer-events: none;
+  animation: ttSpotPulse 1.1s ease-in-out infinite alternate;
+}
+@keyframes ttSpotPulse {
+  from { opacity: 0.35; box-shadow: 0 0 8px rgba(119, 220, 255, 0.3); }
+  to { opacity: 1; box-shadow: 0 0 26px rgba(119, 220, 255, 0.95); }
+}
+.tt-callout {
+  position: absolute; width: min(340px, calc(100vw - 16px)); padding: 10px 12px;
+  background: linear-gradient(160deg, rgba(9, 17, 26, 0.97), rgba(5, 10, 16, 0.97));
+  border: 1px solid rgba(119, 220, 255, 0.45); border-top: 2px solid var(--cyan);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65), 0 0 36px rgba(70, 180, 230, 0.18);
+  pointer-events: auto; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.tt-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 7px; }
+.tt-step { font-family: var(--font-mono); font-size: 9px; font-weight: 700; letter-spacing: 0.13em; color: var(--cyan); }
+.tt-skip {
+  display: inline-flex; align-items: center; font-family: var(--font-mono); font-size: 8.5px; font-weight: 700; letter-spacing: 0.1em;
+  color: var(--muted); padding: 3px 5px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.04); cursor: pointer;
+}
+.tt-skip:hover { color: #fff; border-color: var(--red); background: rgba(255, 61, 78, 0.14); }
+.tt-bounce {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 7px; margin-bottom: 7px;
+  background: var(--cyan); color: #04121a; font-family: var(--font-head); font-weight: 800; font-size: 18px; letter-spacing: 0.06em; text-transform: uppercase;
+  box-shadow: 0 0 18px rgba(119, 220, 255, 0.55);
+  animation: ttBounce 0.72s cubic-bezier(0.35, 0, 0.35, 1) infinite alternate;
+}
+.tt-bounce-ic { display: inline-flex; align-items: center; }
+.tt-bounce-ic .ico { width: 15px; height: 15px; transition: transform 0.2s; }
+.tt-callout[data-side="right"] .tt-bounce-ic .ico { transform: rotate(180deg); }
+.tt-callout[data-side="below"] .tt-bounce-ic .ico { transform: rotate(-90deg); }
+.tt-callout[data-side="above"] .tt-bounce-ic .ico { transform: rotate(90deg); }
+@keyframes ttBounce { from { transform: translateY(0); } to { transform: translateY(-7px); } }
+.tt-text { margin: 0 0 8px; font-family: var(--font-head); font-weight: 500; font-size: 16px; line-height: 1.28; color: #d3e0ec; }
+.tt-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 7px; border-top: 1px solid rgba(255, 255, 255, 0.09); min-height: 38px; }
+.tt-hint { font-family: var(--font-mono); font-size: 8.5px; font-weight: 700; letter-spacing: 0.1em; color: var(--muted); }
+.tt-next {
+  display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border: 0; cursor: pointer; margin-left: auto;
+  background: linear-gradient(160deg, #ff5566, #d4213a); color: #fff; font-family: var(--font-head); font-weight: 800; font-size: 17px; letter-spacing: 0.06em;
+  box-shadow: 0 8px 22px rgba(255, 61, 78, 0.35);
+  opacity: 0; transform: translateY(8px) scale(0.94); pointer-events: none;
+  transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1.3);
+}
+.tt-next.show { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; animation: ttNextPulse 1.2s ease-in-out infinite; }
+.tt-next .ico { width: 15px; height: 15px; }
+.tt-next kbd { font-family: var(--font-mono); font-size: 8px; padding: 2px 4px; background: rgba(0, 0, 0, 0.25); color: #ffe3e6; border: 1px solid rgba(255, 255, 255, 0.35); }
+@keyframes ttNextPulse { 0%, 100% { box-shadow: 0 8px 22px rgba(255, 61, 78, 0.32); } 50% { box-shadow: 0 8px 30px rgba(255, 90, 100, 0.72); } }
+html[data-touch="true"] .tt-next kbd { display: none; }
+@media (max-width: 760px) {
+  .tt-callout { width: min(330px, calc(100vw - 16px)); padding: 8px 10px; }
+  .tt-text { font-size: 15px; }
+  .tt-hint { display: none; }
+  .tt-foot { justify-content: flex-end; }
+  .bc-art { height: 96px; }
+}
+@media (max-height: 560px) {
+  .bc-art { height: 88px; }
+  .tt-callout { width: min(320px, calc(100vw - 16px)); }
+  .tt-text { font-size: 14px; line-height: 1.22; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tt-bounce, .tt-spot::before, .tt-next.show, .bc-canvas { animation: none !important; }
+}
+
+/* Narrow non-touch windows: stack the danger meter under the top panels so nothing overlaps. */
+@media (max-width: 760px) {
+  html:not([data-touch="true"]) .hud-tl { width: calc(50vw - 15px); }
+  html:not([data-touch="true"]) .hud-tr { width: calc(50vw - 15px); }
+  html:not([data-touch="true"]) .vitals-head { gap: 6px; }
+  html:not([data-touch="true"]) .vitals-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  html:not([data-touch="true"]) .hud-tc { top: 172px; left: 10px; right: 10px; width: auto; transform: none; }
+  html:not([data-touch="true"]) .tutorial-panel { top: 230px; }
+  html:not([data-touch="true"]) .killstreak { top: 230px; }
+  html:not([data-touch="true"]) .announce { top: 286px; }
+  html:not([data-touch="true"]) .tut-tour .tt-bounce { font-size: 16px; }
+  html:not([data-touch="true"]) .timer-row { gap: 6px; }
+  html:not([data-touch="true"]) .timer { font-size: 32px; }
+  html:not([data-touch="true"]) .stat-pair { flex-wrap: wrap; justify-content: flex-end; gap: 3px 4px; }
+  html:not([data-touch="true"]) .stat-chip { padding: 2px 5px; column-gap: 3px; }
+  html:not([data-touch="true"]) .stat-chip .ico-wrap { font-size: 12px; }
+  html:not([data-touch="true"]) .stat-chip span { font-size: 11.5px; }
+  html:not([data-touch="true"]) .stat-chip small { font-size: 7.5px; letter-spacing: 0.06em; }
+  /* Boss bars and weather alerts drop below the danger meter here; yield the killstreak panel while they show. */
+  html:not([data-touch="true"]) body:has(#boss-wrap:not(.hidden)) #killstreak,
+  html:not([data-touch="true"]) body:has(#weather-alert.show) #killstreak { opacity: 0; visibility: hidden; }
+}

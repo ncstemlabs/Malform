@@ -499,7 +499,7 @@ export const UPGRADES: UpgradeDef[] = [
   },
   {
     id: 'momentum', name: 'Momentum', category: 'SPECIAL', icon: 'fire', maxStacks: 3,
-    description: 'Killstreaks charge your ultimate bar much faster.',
+    description: 'Fast killstreak chains charge your ultimate bar much faster.',
     tiers: {
       uncommon: { v: 0.25, effect: '+25% killstreak ultimate charge' },
       rare: { v: 0.45, effect: '+45% killstreak ultimate charge' },
@@ -507,7 +507,7 @@ export const UPGRADES: UpgradeDef[] = [
     },
     apply: (s, v) => { s.streakChargeMult += v; },
     preview: (s, v) => `Killstreak charge bonus ${Math.round(s.streakChargeMult * 100)}% → ${Math.round((s.streakChargeMult + v) * 100)}%`,
-    scanner: () => `Fast chained kills give bigger streak tiers and more ultimate charge.`,
+    scanner: () => `Every kill adds 1 to the killstreak. Quick follow-up kills add extra ultimate charge, scaled by this bonus.`,
   },
   {
     id: 'plated_vest', name: 'Plated Vest', category: 'PLAYER', icon: 'lock', maxStacks: 3,

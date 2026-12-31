@@ -5,11 +5,11 @@ import { switchGun } from './combat';
 import type { Enemy } from './entities';
 import type { Game } from './Game';
 
-export type TutorialStepId = 'controls' | 'bestiary' | 'move' | 'fire' | 'shop' | 'reload' | 'supplies' | 'charms' | 'danger';
+export type TutorialStepId = 'controls' | 'bestiary' | 'powerups' | 'tour' | 'move' | 'fire' | 'shop' | 'reload' | 'supplies' | 'charms' | 'danger';
 
 /** New survivors visit the shop and buy the Starter Pistol. Returning survivors skip that step. */
-const NEW_PLAN: TutorialStepId[] = ['controls', 'bestiary', 'move', 'fire', 'shop', 'reload', 'supplies', 'charms', 'danger'];
-const RETURNING_PLAN: TutorialStepId[] = ['controls', 'bestiary', 'move', 'fire', 'reload', 'supplies', 'charms', 'danger'];
+const NEW_PLAN: TutorialStepId[] = ['controls', 'bestiary', 'powerups', 'tour', 'move', 'fire', 'shop', 'reload', 'supplies', 'charms', 'danger'];
+const RETURNING_PLAN: TutorialStepId[] = ['controls', 'bestiary', 'powerups', 'tour', 'move', 'fire', 'reload', 'supplies', 'charms', 'danger'];
 
 /** Training price of the Starter Pistol. The three training walkers drop exactly this many coins. */
 export const TUTORIAL_STARTER_COST = 150;
@@ -88,8 +88,20 @@ const TXT: Record<TutorialStepId, { title: string; text: string; hint: string; h
   },
   bestiary: {
     title: 'INFECTED BESTIARY',
-    text: 'Every infected type is listed on screen with its behavior, special ability and constant statistics.',
+    text: 'Every infected type is listed on screen with its real in-game look, behavior, special ability and constant statistics.',
     hint: 'PRESS ENTER OR CLICK CONTINUE',
+    hintTouch: 'TAP CONTINUE',
+  },
+  powerups: {
+    title: 'POWERUPS & DROPS',
+    text: 'Coins, ammo boxes, medkits, charms and zombie heads drop from infected. Read each one, then continue to the HUD tour.',
+    hint: 'PRESS ENTER OR CLICK CONTINUE',
+    hintTouch: 'TAP CONTINUE',
+  },
+  tour: {
+    title: 'HUD TOUR',
+    text: 'Each part of your HUD is highlighted in turn. Read the callout, then press Continue.',
+    hint: 'CLICK CONTINUE OR PRESS ENTER',
     hintTouch: 'TAP CONTINUE',
   },
   move: {
@@ -106,7 +118,7 @@ const TXT: Record<TutorialStepId, { title: string; text: string; hint: string; h
   },
   shop: {
     title: 'THE SHOP',
-    text: 'Coins buy better gear. Buy the Starter Pistol to retire the Noob Pistol. You cannot leave the shop until you buy it.',
+    text: 'Coins buy better gear, ultimates, avatars and permanent global upgrades. Buy the Starter Pistol to retire the Noob Pistol. You cannot leave the shop until you buy it.',
     hint: 'BUY: STARTER PISTOL (150)',
     hintTouch: 'TAP: BUY STARTER PISTOL',
   },
@@ -118,12 +130,12 @@ const TXT: Record<TutorialStepId, { title: string; text: string; hint: string; h
   },
   supplies: {
     title: 'SUPPLIES',
-    text: 'Walk over supplies to pick them up. Ammo boxes refill both guns. Medkits restore health, but never above your maximum.',
+    text: 'Walk over supplies to pick them up. Ammo boxes refill both guns and can overflow the reserve. Medkits restore health, but never above your maximum. Melee weapons use swings, not ammo.',
     hint: 'WALK OVER AMMO  +  MEDKIT',
   },
   charms: {
     title: 'CHARMS & UPGRADES',
-    text: 'Charms fill the progression bar. When it is full the game pauses and you choose one of three upgrades. Collect the three charms.',
+    text: 'Charms fill the progression bar. When it is full the game pauses and you choose one of three upgrades. Charms also charge your ultimate. Collect the three charms.',
     hint: 'GREEN CHARM = 1  ·  RED = 2  ·  GOLD = 4',
   },
   danger: {
@@ -157,11 +169,21 @@ export const startTutorialStep = (game: Game, step: number) => {
   const info = TXT[id];
   game.ui.showTutorial({ step: tut.step, total: tut.plan.length, title: info.title, text: info.text, hint: info.hint, hintTouch: info.hintTouch });
 
-  if (id === 'controls' || id === 'bestiary') {
+  if (id === 'controls' || id === 'bestiary' || id === 'powerups') {
     // Device-tailored briefing screen: pause gameplay under the overlay until the survivor continues.
     game.state = 'briefing';
     game.ui.hideTutorial();
     game.ui.showTutorialBriefing(id, tut.step, tut.plan.length);
+    return;
+  }
+  if (id === 'tour') {
+    // Guided HUD tour: the tutorial panel is replaced by spotlight callouts, one per HUD area.
+    game.state = 'playing';
+    game.ui.hideTutorial();
+    tut.dangerOverride = 0.03;
+    game.difficulty.overrideFill = 0.03;
+    game.difficulty.overrideLabel = 'BEGINNER';
+    if (!game.ui.showTutorialTour(tut.step, tut.plan.length)) finishStep(game);
     return;
   }
   if (id === 'move') {
@@ -237,6 +259,9 @@ const finishStep = (game: Game) => {
   }
   tut.transition = 0.45;
 };
+
+/** Called when the last HUD tour callout is done; transitions to the next tutorial step. */
+export const finishTourStep = (game: Game) => finishStep(game);
 
 export const onTutorialEnemyKilled = (game: Game, e: Enemy) => {
   const tut = game.tutorial;

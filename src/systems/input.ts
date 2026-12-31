@@ -7,6 +7,8 @@ export class InputSystem {
   mouseY = 0;
   mouseDown = false;
   rightClicked = false;
+  /** Mouse wheel notches since the last consumeWheel(): +1 = scroll down (next slot), -1 = scroll up. */
+  wheelDelta = 0;
   /** Analog movement from the touch stick, -1..1 on each axis. */
   moveX = 0;
   moveY = 0;
@@ -30,9 +32,18 @@ export class InputSystem {
       this.keys.clear();
       this.virtualKeys.clear();
       this.mouseDown = false;
+      this.wheelDelta = 0;
       this.moveX = 0;
       this.moveY = 0;
     });
+    // Listen on the whole window so the wheel works over HUD panels and the minimap too.
+    // Passive and never prevented: menus and shop lists keep their normal scrolling.
+    window.addEventListener('wheel', (e) => {
+      this.onAnyInput?.();
+      const d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (!d) return;
+      this.wheelDelta += d > 0 ? 1 : -1;
+    }, { passive: true });
     canvas.addEventListener('pointermove', (e) => {
       if (e.pointerType === 'touch') return;
       const rect = canvas.getBoundingClientRect();
@@ -81,9 +92,17 @@ export class InputSystem {
     return false;
   }
 
+  /** Returns the accumulated wheel notches and resets the accumulator. */
+  consumeWheel() {
+    const w = this.wheelDelta;
+    this.wheelDelta = 0;
+    return w;
+  }
+
   endFrame() {
     this.pressed.clear();
     this.rightClicked = false;
+    this.wheelDelta = 0;
   }
 
   /** Call when entering a modal/screen so stale key presses do not trigger actions. */
@@ -93,6 +112,7 @@ export class InputSystem {
     this.virtualKeys.clear();
     this.mouseDown = false;
     this.rightClicked = false;
+    this.wheelDelta = 0;
     this.moveX = 0;
     this.moveY = 0;
   }

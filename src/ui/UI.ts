@@ -16,7 +16,10 @@ import { AVATAR_LIST, AVATARS, avatarOf } from '../data/avatars';
 import type { CharmDef } from '../data/charms';
 import { TRAINING_MAX_RANK, baseHeadshotChance, MAX_HEADSHOT_CHANCE, GRAPHICS_PRESETS, TOUCH_MODES, weaponPhase } from '../core/storage';
 import type { GraphicsQuality, Profile, TouchMode } from '../core/storage';
-import type { Rarity, SlotKey, WeatherKind } from '../core/types';
+import type { EnemyKind, Rarity, SlotKey, WeatherKind } from '../core/types';
+import type { PickupKind } from '../game/entities';
+import { drawEnemyPortrait } from '../game/enemies';
+import { drawPickupPreview } from '../game/pickups';
 import { WEATHER_DEFS } from '../systems/weather';
 import { bossEntryAt, DANGER_FULL_AT, MAX_TIER_KILLS } from '../systems/difficulty';
 import { districtAt } from '../world/world';
@@ -38,6 +41,73 @@ const WEATHER_ICON: Record<string, string> = {
 };
 
 const fmt = (n: number) => Math.round(n).toLocaleString('en-US');
+
+type BriefKind = 'controls' | 'bestiary' | 'powerups';
+interface TourSpot {
+  id: string;
+  title: string;
+  selector: string;
+  text: string;
+  /** Touch-specific wording for callouts that would otherwise name keyboard or mouse controls. */
+  textTouch?: string;
+  prefer: 'right' | 'left' | 'below' | 'above';
+  touchOnly?: boolean;
+  needsMinimap?: boolean;
+}
+
+/** Guided HUD tour: every callout highlights one area of the screen and explains what it does. */
+const TOUR_SPOTS: TourSpot[] = [
+  {
+    id: 'vitals', title: 'VITALS', selector: '.hud-tl', prefer: 'right',
+    text: 'This is your health. Medkits restore it, but never above your maximum. Low health pulses red with a warning. The weather pill shows rain, fog, storms and lightning that strikes infected.',
+  },
+  {
+    id: 'danger', title: 'DANGER LEVEL', selector: '#danger-root', prefer: 'below',
+    text: 'Danger rises with time and battlefield pressure: BEGINNER, CAUTION, DANGEROUS, SEVERE, CRITICAL, then NIGHTMARE capped at 99%. After 20:00 and 650 kills the cap breaks into MAXIMUM 100%: boss packs, Elite Hunters and Sentry Turrets. That is the highest tier.',
+  },
+  {
+    id: 'topright', title: 'TIME · LOOT · SHOP', selector: '.hud-tr', prefer: 'below',
+    text: 'Survival time, coins, zombie heads, kills and the next boss. A boss arrives when its timer OR its kill count is reached. SHOP (B) spends coins mid-run: supplies, ultimates, avatars, global upgrades and training. ESC pauses.',
+    textTouch: 'Survival time, coins, zombie heads, kills and the next boss. A boss arrives when its timer OR its kill count is reached. Tap SHOP to spend coins mid-run: supplies, ultimates, avatars, global upgrades and training. Tap PAUSE to pause.',
+  },
+  {
+    id: 'killstreak', title: 'KILLSTREAK', selector: '#killstreak', prefer: 'right',
+    text: 'Each infected kill adds 1 to your killstreak. Kill again within 6 seconds to keep the chain alive; the glowing line shows the time left. Every 20 kills in one chain pays a coin bonus. Fast kills add extra ultimate charge, headshots add more, and the chain resets after 6 seconds without a kill.',
+  },
+  {
+    id: 'ult', title: 'ULTIMATE', selector: '#ult-panel', prefer: 'right',
+    text: 'Kills (+0.32), fast chains, charms (+0.55 per point), headshots (+0.18), bosses (+10) and revives (+15) fill this bar. When it is full press F (or tap ULT) to unleash your equipped ultimate. Buy and equip 8 ultimates in Shop → ULTIMATES. Overdrive is free.',
+    textTouch: 'Kills (+0.32), fast chains, charms (+0.55 per point), headshots (+0.18), bosses (+10) and revives (+15) fill this bar. When it is full tap ULT to unleash your equipped ultimate. Buy and equip 8 ultimates in Shop → ULTIMATES. Overdrive is free.',
+  },
+  {
+    id: 'charm', title: 'CHARM PROGRESSION', selector: '#charm-row', prefer: 'right',
+    text: 'Green, red and golden charms fill this bar for 1, 2 and 4 points. When the bar is full the game pauses and you pick 1 of 3 upgrades. Charms also charge your ultimate. Each charm level needs more points than the last.',
+  },
+  {
+    id: 'weapon', title: 'WEAPON DOCK', selector: '#weapon-dock', prefer: 'right',
+    text: 'These four cards are your equipment slots: primary (1), sidearm (2), melee (3) and utility (4). Click or tap a card, scroll the mouse wheel, or press 1–4 to select one. The big card shows the selected gun: magazine, reserve and reload. R reloads. Melee uses swings, not ammo. Utility uses charges. X swaps guns, Q melee, E utility, T toggles auto-fire.',
+    textTouch: 'These four cards are your equipment slots: primary, sidearm, melee and utility. Tap a card to select one. The big card shows the selected gun: magazine, reserve and reload. RELOAD reloads the selected gun. Melee uses swings, not ammo. Utility uses charges. SWAP switches between your two guns, and the MELEE and UTILITY buttons quick-use them.',
+  },
+  {
+    id: 'minimap', title: 'MINIMAP', selector: '#hud-br', prefer: 'left', needsMinimap: true,
+    text: 'The minimap shows city streets, your view, infected, Elites, Hunters, Turrets, loot and bosses. The bar under it names your current district. You can hide the minimap in Settings.',
+  },
+  {
+    id: 'touch', title: 'TOUCH CONTROLS', selector: '.touch-buttons', prefer: 'left', touchOnly: true,
+    text: 'Tap a slot card in the weapon dock to pick a weapon directly. RELOAD, MELEE, UTILITY, SWAP (primary ↔ sidearm), ULT and SLOT are here. The left stick moves. Drag on the right side to aim and focus fire.',
+  },
+];
+
+/** Powerup cards shown in the tutorial briefing, with real pickup art. */
+const POWERUPS: { kind: PickupKind; title: string; badge: string; text: string; ac: string; gl: string }[] = [
+  { kind: 'coin', title: 'COIN', badge: 'BANK', ac: '#8a6420', gl: '#ffd15a', text: 'Bank currency for the shop. Each coin pickup also adds +0.03 ultimate charge. Coins drift to you from far away and stay in your bank when a run ends.' },
+  { kind: 'ammo', title: 'AMMO BOX', badge: 'SUPPLY', ac: '#6e6034', gl: '#ffd48a', text: 'Refills BOTH guns by 16% of each reserve and has a 35% chance to add +1 utility charge. Reserves can overflow to 150% of capacity, so nothing is wasted. Always picked up.' },
+  { kind: 'health', title: 'MEDKIT', badge: 'HEAL', ac: '#2c6e58', gl: '#7af0b4', text: 'Restores 14% of your maximum health (scaled by healing upgrades). It never heals above your maximum. Always picked up.' },
+  { kind: 'charm_green', title: 'GREEN CHARM', badge: 'CHARM', ac: '#1d6b48', gl: '#69f09a', text: 'Adds 1 charm point and +0.55 ultimate charge. Common drop from basic infected.' },
+  { kind: 'charm_red', title: 'RED CHARM', badge: 'CHARM', ac: '#7a2630', gl: '#ff6870', text: 'Adds 2 charm points and +1.1 ultimate charge. Drops from tougher infected: Spitters, Brutes and Screamers.' },
+  { kind: 'charm_gold', title: 'GOLDEN CHARM', badge: 'CHARM', ac: '#7a5416', gl: '#ffd45a', text: 'Adds 4 charm points and +2.2 ultimate charge. Elites, Elite Hunters and every boss drop them.' },
+  { kind: 'head', title: 'ZOMBIE HEAD', badge: 'RESEARCH', ac: '#3c6e2c', gl: '#a8ff7a', text: 'Research currency. The Research Scientist in the shop trades heads for weapon phases. Elites, Hunters and bosses carry far more heads.' },
+];
 
 const statBars = (def: WeaponDef, phase = 1): { label: string; pct: number; value: string }[] => {
   const pm = phaseMult(phase);
@@ -84,7 +154,7 @@ const statBars = (def: WeaponDef, phase = 1): { label: string; pct: number; valu
 const mechanicsFor = (def: WeaponDef): string[] => {
   const out: string[] = [];
   if (def.slot === 'primary' || def.slot === 'secondary') {
-    out.push(def.slot === 'primary' ? 'Press 1 or X to select it. Auto-fires at the nearest infected. LMB focuses the threat nearest the cursor.' : 'Press 2 or X to swap to it. Fires at the nearest infected. Also covers you while the primary reloads, is empty, or a threat closes within 205 units.');
+    out.push(def.slot === 'primary' ? 'Slot 1. Press 1, scroll the mouse wheel or tap its slot card to select it (X swaps guns). Auto-fires at the nearest infected. LMB focuses the threat nearest the cursor.' : 'Slot 2. Press 2, scroll the mouse wheel or tap its slot card to select it (X swaps guns). Fires at the nearest infected. Also covers you while the primary reloads, is empty, or a threat closes within 205 units.');
     out.push(`Projectile: ${def.projectileKind ?? 'bullet'} · Spread ${def.spread}° · Velocity ${def.projectileSpeed} · Range ${def.range}`);
     if (def.projectiles && def.projectiles > 1) out.push(`${def.projectiles} projectiles per shot`);
     if (def.pierce) out.push(`Pierces ${def.pierce} target${def.pierce > 1 ? 's' : ''}`);
@@ -92,9 +162,9 @@ const mechanicsFor = (def: WeaponDef): string[] => {
     if (def.burst && def.burst > 1) out.push(`${def.burst}-round burst · ${def.burstDelay}s between rounds`);
     if (def.movePenalty && def.movePenalty < 1) out.push(`Movement slowed to ${Math.round(def.movePenalty * 100)}% while firing`);
   } else if (def.slot === 'melee') {
-    out.push('Press Q. Swings at the nearest infected in reach, or toward the cursor. Closest target-first.');
-    out.push(`${def.arc}° arc · ${def.reach} reach · ${def.charges} charges · regenerates 1 charge every ${def.chargeRegen}s`);
-    out.push('Melee kills refund 1 charge. Limited charges: when empty you must wait to recharge.');
+    out.push('Slot 3. Press 3 to make melee your active trigger, or Q to swing once. Swings at the nearest infected in reach, or toward the cursor. Closest target-first.');
+    out.push(`${def.arc}° arc · ${def.reach} reach · ${def.charges} swings · regenerates 1 swing every ${def.chargeRegen}s`);
+    out.push('Melee weapons use swings, not ammo. Melee kills refund 1 swing. When empty you must wait to recharge.');
     if (def.meleeEffect === 'bleed') out.push(`Applies bleed: ${def.bleedDps} damage/s for ${def.bleedTime}s`);
     if (def.meleeEffect === 'stun') out.push(`Stuns targets for ${def.stunTime}s (bosses resist)`);
   } else {
@@ -103,7 +173,7 @@ const mechanicsFor = (def: WeaponDef): string[] => {
     if (def.utilityKind === 'medkit') out.push('Press E. Instantly restores 45 health (scaled by healing upgrades). Cannot be used at full health.');
     if (def.utilityKind === 'shock_mine') out.push('Press E or RMB to place. Triggers when infected approach: 196 radius burst, 60 damage, 2.2s stun, 55% slow field.');
     if (def.utilityKind === 'drone') out.push('Press E. Deploys a Watcher Drone for 16s that orbits you, paints targets with a lock-on beam and fires (26 damage at 4.2 shots/s, 520 range).');
-    out.push(`Charges: ${def.charges} · Use delay ${def.useCooldown}s · Refill with utility charges or a Full Resupply in the shop`);
+    out.push(`Slot 4. Charges: ${def.charges} · Use delay ${def.useCooldown}s · Refill with utility charges from ammo boxes or a Full Resupply in the shop`);
   }
   return out;
 };
@@ -129,6 +199,17 @@ export class UI {
   private iconCache: Record<string, string> = {};
   private tutorial: TutorialInfo | null = null;
   private minimapImage: HTMLCanvasElement | null = null;
+  // Guided HUD tour state
+  private tourActive = false;
+  private tourSpots: TourSpot[] = [];
+  private tourIndex = 0;
+  private tourReadyAt = 0;
+  private tourStep = 0;
+  private tourTotal = 0;
+  private tourLayoutTick = 0;
+  private tourEl: HTMLElement | null = null;
+  private tourSpotEl: HTMLElement | null = null;
+  private tourCalloutEl: HTMLElement | null = null;
 
   constructor(game: Game) {
     this.game = game;
@@ -159,6 +240,14 @@ export class UI {
     this.$['btn-pause']?.addEventListener('click', () => this.game.pauseGame());
     this.$['tut-skip']?.addEventListener('click', () => this.game.skipTutorial());
     this.$['ult-btn']?.addEventListener('click', () => this.game.useUltimate());
+    // Tapping / clicking a weapon slot card selects that slot directly (mobile-friendly weapon pick).
+    this.$['slot-chips']?.addEventListener('click', (e) => {
+      const chip = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-slot]');
+      const slot = chip?.dataset.slot as SlotKey | undefined;
+      if (!slot || this.game.state !== 'playing') return;
+      this.game.audio.unlock();
+      this.game.selectEquipSlot(slot);
+    });
 
     this.overlay.addEventListener('click', (e) => this.onOverlayClick(e));
     this.overlay.addEventListener('input', (e) => this.onOverlayInput(e));
@@ -244,7 +333,7 @@ export class UI {
             <div><span>ELIMINATIONS</span><b>${fmt(st.totalKills)}</b></div>
             <div><span>BOSSES SLAIN</span><b>${fmt(st.bossesDefeated)}</b></div>
           </div>
-          <div class="title-ver">BUILD 1.2.0 <i></i> KEYBOARD · MOUSE · TOUCH <i></i> ${this.game.touch?.isTouchDevice ? 'TOUCH CONTROLS READY' : 'LOCAL PROFILE SAVED'}</div>
+          <div class="title-ver">BUILD 1.3.1 <i></i> KEYBOARD · MOUSE · TOUCH <i></i> ${this.game.touch?.isTouchDevice ? 'TOUCH CONTROLS READY' : 'LOCAL PROFILE SAVED'}</div>
         </div>
       </div>`,
       'title',
@@ -269,7 +358,7 @@ export class UI {
             <div class="brand-sub"><b>THE FALLEN CITY</b><i></i>WORLD 01</div>
             <p class="brand-tag">You are the last survivor. Kill as many infected as you can to save humanity.</p>
           </div>
-          ${newSurvivor ? `<div class="menu-newbie"><i>${icon('info')}</i><span><b>NEW SURVIVOR</b> — THE TUTORIAL IS OPTIONAL. OPEN IT BELOW WHEN YOU WANT TO LEARN.</span></div>` : ''}
+          ${newSurvivor ? `<div class="menu-newbie"><i>${icon('info')}</i><span><b>NEW SURVIVOR</b> — THE TUTORIAL IS OPTIONAL. IT EXPLAINS CONTROLS, INFECTED, POWERUPS, EVERY HUD PANEL, KILLSTREAKS AND ULTIMATES.</span></div>` : ''}
           <nav class="menu-nav">
             <button class="menu-btn primary" type="button" data-action="play">
               <span class="mb-ico">${icon('play')}</span>
@@ -296,11 +385,11 @@ export class UI {
         </div>
         <div class="menu-right">
           <div class="menu-chips">
-            <div class="menu-chip"><i>${icon('crosshair')}</i><div><b>NEAREST THREAT FIRST</b><span>Auto-aim &amp; auto-fire. Hold LMB to focus the target nearest your cursor. Press X to swap between your primary and sidearm.</span></div></div>
+            <div class="menu-chip"><i>${icon('crosshair')}</i><div><b>NEAREST THREAT FIRST</b><span>Auto-aim &amp; auto-fire. Hold LMB to focus the target nearest your cursor. Press 1–4, use the mouse wheel, or tap a slot card to pick a weapon. X swaps guns.</span></div></div>
             <div class="menu-chip"><i>${icon('weatherStorm')}</i><div><b>LIVING WEATHER</b><span>Rain-slick streets, lightning storms, rolling fog and overcast nights.</span></div></div>
             <div class="menu-chip"><i>${icon('skull')}</i><div><b>FIVE UNIQUE BOSSES</b><span>Colossus, Stalker, Broodmother, Abomination and The Origin.</span></div></div>
           </div>
-          <div class="menu-version">MALFORM <i></i> BUILD 1.3.0 <i></i> LOCAL PROFILE SAVED</div>
+          <div class="menu-version">MALFORM <i></i> BUILD 1.3.1 <i></i> LOCAL PROFILE SAVED</div>
         </div>
       </div>`,
       'menu',
@@ -316,7 +405,7 @@ export class UI {
     const charm = CHARMS[p.equippedCharm] ?? CHARMS.none ?? CHARM_LIST[0];
     const tabsHtml = (['primary', 'secondary', 'melee', 'utility'] as SlotKey[]).map((slot) => {
       const cur = WEAPONS[equipped[slot]];
-      const key = slot === 'melee' ? 'Q' : slot === 'utility' ? 'E' : slot === 'primary' ? '1' : '2';
+      const key = slot === 'primary' ? '1' : slot === 'secondary' ? '2' : slot === 'melee' ? '3' : '4';
       return `<button class="ld-tab ${slot === tab ? 'active' : ''}" type="button" data-action="loadout-tab" data-slot="${slot}">
         <span class="ld-tab-ico">${icon(cur.icon)}</span>
         <span class="ld-tab-copy"><small>${SLOT_LABELS[slot]}</small><b>${escapeHtml(cur.name)}</b></span>
@@ -531,7 +620,7 @@ export class UI {
       }
       if (this.shopCategory === 'ultimates') {
         const eq = ULTIMATES[p.equippedUltimate as keyof typeof ULTIMATES] ?? ULTIMATE_LIST[0];
-        return `<div class="side-card odds"><h4>ULTIMATE SYSTEM</h4><p>Kills, fast killstreaks, charms, headshots and bosses charge your ultimate bar. Press <b>F</b> (or tap ULT) when it is full.</p>
+        return `<div class="side-card odds"><h4>ULTIMATE SYSTEM</h4><p>Every kill adds 1 to your killstreak (a 6 second chain window). Kills, fast chains, charms, headshots, bosses and revives charge your ultimate bar. Press <b>F</b> (or tap ULT) when it is full.</p>
           <div class="big-stat"><b>${escapeHtml(eq.name)}</b><span>EQUIPPED ULTIMATE · CHARGE ${eq.cost}</span></div>
           <div class="big-stat small"><b>${p.unlockedUltimates.length} / ${ULTIMATE_LIST.length}</b><span>ULTIMATES UNLOCKED</span></div>
           <p class="fine">The Nuke is the rarest ultimate: it wipes every normal infected on the map, deals massive boss damage and needs 500 charge. The Helicopter Gunship makes you invulnerable while you fire from the sky.</p></div>`;
@@ -814,8 +903,9 @@ export class UI {
               <div class="controls-grid kb-only">
                 <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Move (or arrow keys)</span></div>
                 <div><kbd>LMB</kbd><span>Focus fire on threat nearest cursor</span></div>
+                <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd><span>Select primary / sidearm / melee / utility</span></div>
+                <div><kbd>WHEEL</kbd><span>Cycle equipment slots (or click a slot card)</span></div>
                 <div><kbd>X</kbd><kbd>Tab</kbd><span>Switch between primary and sidearm</span></div>
-                <div><kbd>1</kbd><kbd>2</kbd><span>Select primary / sidearm directly</span></div>
                 <div><kbd>R</kbd><span>Reload the selected gun, then the other</span></div>
                 <div><kbd>Q</kbd><span>Melee strike at nearest infected</span></div>
                 <div><kbd>E</kbd><span>Quick-use utility at cursor</span></div>
@@ -834,6 +924,7 @@ export class UI {
                 <div><kbd>RELOAD</kbd><span>Top up the magazine early</span></div>
                 <div><kbd>MELEE</kbd><span>Swing at the nearest infected</span></div>
                 <div><kbd>UTILITY</kbd><span>Use utility at your aim point</span></div>
+                <div><kbd>CARDS</kbd><span>Tap a weapon slot card to pick it directly</span></div>
                 <div><kbd>SWAP</kbd><span>Tap to switch between primary and sidearm</span></div>
                 <div><kbd>SLOT</kbd><span>Tap to cycle trigger: guns → melee → utility</span></div>
                 <div><kbd>ULT</kbd><span>Tap to unleash your ultimate when charged</span></div>
@@ -843,7 +934,7 @@ export class UI {
             </div>
             <div class="settings-panel">
               <div class="section-title"><span class="eyebrow">TRAINING</span><h3>TUTORIAL</h3></div>
-              <p class="settings-p">Replay the interactive tutorial at any time. It starts a fresh training run with the weak Noob Pistol and teaches movement, auto-fire, coins, reloading, pickups, charms, upgrades and the danger level. New survivors also buy the Starter Pistol in the training shop.</p>
+              <p class="settings-p">Replay the interactive tutorial at any time. It starts a fresh training run with the weak Noob Pistol and teaches controls, the infected bestiary, powerups, a guided HUD tour (killstreak, ultimate, danger level, slots), movement, auto-fire, coins, reloading, supplies, charms, upgrades and the danger level. New survivors also buy the Starter Pistol in the training shop.</p>
               <button class="btn primary" type="button" data-action="replay-tutorial">${icon('play')} REPLAY TUTORIAL</button>
               <div class="danger-zone">
                 <h4>DANGER ZONE</h4>
@@ -888,10 +979,10 @@ export class UI {
             <button class="btn wide danger-ghost" type="button" data-action="to-menu">${icon('close')} MAIN MENU</button>
           </div>
           <div class="pause-foot kb-only">
-            <span><kbd>WASD</kbd> MOVE</span><span><kbd>LMB</kbd> FOCUS FIRE</span><span><kbd>X</kbd> SWAP GUN</span><span><kbd>R</kbd> RELOAD</span><span><kbd>Q</kbd> MELEE</span><span><kbd>E</kbd> UTILITY</span><span><kbd>V</kbd> ACTIVE SLOT</span><span><kbd>F</kbd> ULTIMATE</span><span><kbd>T</kbd> AUTO-FIRE</span>
+            <span><kbd>WASD</kbd> MOVE</span><span><kbd>LMB</kbd> FOCUS FIRE</span><span><kbd>1-4</kbd> SLOTS</span><span><kbd>WHEEL</kbd> CYCLE</span><span><kbd>X</kbd> SWAP GUN</span><span><kbd>R</kbd> RELOAD</span><span><kbd>Q</kbd> MELEE</span><span><kbd>E</kbd> UTILITY</span><span><kbd>V</kbd> TRIGGER</span><span><kbd>F</kbd> ULTIMATE</span><span><kbd>T</kbd> AUTO-FIRE</span>
           </div>
           <div class="pause-foot touch-only">
-            <span><kbd>STICK</kbd> MOVE</span><span><kbd>DRAG</kbd> AIM</span><span><kbd>SWAP</kbd> SWITCH GUN</span><span><kbd>RELOAD</kbd> MAGAZINE</span><span><kbd>MELEE</kbd> STRIKE</span><span><kbd>UTILITY</kbd> USE</span>
+            <span><kbd>STICK</kbd> MOVE</span><span><kbd>DRAG</kbd> AIM</span><span><kbd>CARD</kbd> PICK WEAPON</span><span><kbd>SWAP</kbd> SWITCH GUN</span><span><kbd>RELOAD</kbd> MAGAZINE</span><span><kbd>MELEE</kbd> STRIKE</span><span><kbd>UTILITY</kbd> USE</span><span><kbd>ULT</kbd> ULTIMATE</span>
           </div>
           ${boss ? `<div class="pause-boss">ACTIVE BOSS: <b style="color:${boss.boss!.def.accent}">${boss.boss!.def.name}</b></div>` : ''}
         </div>
@@ -1003,18 +1094,19 @@ export class UI {
         <div class="modal-card complete-card">
           <span class="eyebrow glow">TRAINING COMPLETE // CERTIFIED SURVIVOR</span>
           <h2>YOU ARE READY</h2>
-          <p>You know how to move, let your weapon work, reload under pressure, collect supplies and charms, choose upgrades, spend coins and read the danger level.</p>
+          <p>You know how to move, pick a weapon slot, fire, reload, use melee and utility, collect powerups and charms, build killstreaks, charge your ultimate, choose upgrades, spend coins and read the danger level.</p>
           <div class="complete-keys kb-only">
-            <div><kbd>WASD</kbd><span>MOVE</span></div><div><kbd>LMB</kbd><span>FOCUS FIRE</span></div><div><kbd>X</kbd><span>SWAP GUN</span></div>
-            <div><kbd>R</kbd><span>RELOAD</span></div><div><kbd>Q</kbd><span>MELEE</span></div><div><kbd>E</kbd><span>UTILITY</span></div>
-            <div><kbd>B</kbd><span>SHOP</span></div>
+            <div><kbd>WASD</kbd><span>MOVE</span></div><div><kbd>LMB</kbd><span>FOCUS FIRE</span></div><div><kbd>1–4</kbd><span>SLOTS</span></div>
+            <div><kbd>WHEEL</kbd><span>CYCLE SLOTS</span></div><div><kbd>X</kbd><span>SWAP GUNS</span></div><div><kbd>R</kbd><span>RELOAD</span></div>
+            <div><kbd>Q</kbd><span>MELEE</span></div><div><kbd>E</kbd><span>UTILITY</span></div><div><kbd>V</kbd><span>TRIGGER SLOT</span></div>
+            <div><kbd>F</kbd><span>ULTIMATE</span></div><div><kbd>T</kbd><span>AUTO-FIRE</span></div><div><kbd>B</kbd><span>SHOP</span></div>
           </div>
           <div class="complete-keys touch-only">
-            <div><kbd>STICK</kbd><span>MOVE</span></div><div><kbd>DRAG</kbd><span>AIM</span></div><div><kbd>SWAP</kbd><span>SWAP GUN</span></div>
-            <div><kbd>RELOAD</kbd><span>RELOAD</span></div><div><kbd>MELEE</kbd><span>STRIKE</span></div><div><kbd>UTILITY</kbd><span>USE</span></div>
-            <div><kbd>SHOP</kbd><span>SHOP</span></div>
+            <div><kbd>STICK</kbd><span>MOVE</span></div><div><kbd>DRAG</kbd><span>AIM</span></div><div><kbd>CARD</kbd><span>PICK WEAPON</span></div>
+            <div><kbd>SWAP</kbd><span>SWAP GUNS</span></div><div><kbd>RELOAD</kbd><span>RELOAD</span></div><div><kbd>MELEE</kbd><span>STRIKE</span></div>
+            <div><kbd>UTILITY</kbd><span>USE</span></div><div><kbd>ULT</kbd><span>ULTIMATE</span></div><div><kbd>SHOP</kbd><span>SHOP</span></div>
           </div>
-          <div class="complete-note"><i>${icon('info')}</i><span>The Fallen City starts calm. Stay mobile, manage your reserves and watch the danger meter climb toward <b>NIGHTMARE</b>.</span></div>
+          <div class="complete-note"><i>${icon('info')}</i><span>The Fallen City starts gentle and gets harder fast. Stay mobile, manage your reserves, keep your killstreak alive and watch the danger meter climb toward <b>NIGHTMARE</b> and <b>MAXIMUM</b>.</span></div>
           <div class="complete-actions">
             <button class="btn primary wide" type="button" data-action="start-run">${icon('play')} DEPLOY TO THE FALLEN CITY <kbd>ENTER</kbd></button>
             <button class="btn ghost" type="button" data-action="to-menu">MAIN MENU</button>
@@ -1025,48 +1117,54 @@ export class UI {
     );
   }
 
-  /** Tutorial briefing overlays: device-tailored controls and the infected bestiary cards. */
-  showTutorialBriefing(kind: 'controls' | 'bestiary', step: number, total: number) {
+  /** Tutorial briefing overlays: device-tailored controls, the real-art infected bestiary and the powerup cards. */
+  showTutorialBriefing(kind: BriefKind, step: number, total: number) {
     const g = this.game;
     const touch = !!g.touch?.enabled;
+    const titles: Record<BriefKind, string> = { controls: 'CONTROLS &amp; KEYBINDS', bestiary: 'INFECTED BESTIARY', powerups: 'POWERUPS &amp; DROPS' };
+    const intros: Record<BriefKind, string> = {
+      controls: touch ? 'Detected device: TOUCH SCREEN. These are your on-screen controls.' : 'Detected device: KEYBOARD + MOUSE. These are your keybinds.',
+      bestiary: 'Every card shows the real in-game infected, what it does, its special ability and its base stats. Health is not listed because it scales with danger.',
+      powerups: 'Everything an infected can drop is listed here with its real in-game look. Walk near loot to pull it in; walls block pickups.',
+    };
     const head = `<header class="brief-head"><span class="eyebrow">TRAINING // BRIEFING ${step + 1} / ${total}</span>
-        <h2>${kind === 'controls' ? 'CONTROLS &amp; KEYBINDS' : 'INFECTED BESTIARY'}</h2>
-        <p>${kind === 'controls' ? (touch ? 'Detected device: TOUCH SCREEN. These are your on-screen controls.' : 'Detected device: KEYBOARD + MOUSE. These are your keybinds.') : 'Each card shows what the infected does, its special ability and its CONSTANT statistics. Health is not listed because it scales with danger.'}</p></header>`;
+        <h2>${titles[kind]}</h2>
+        <p>${intros[kind]}</p></header>`;
     let body = '';
     if (kind === 'controls') {
       const rows = touch
         ? [
             ['LEFT STICK', 'Move the survivor. Push far to run.'],
-            ['DRAG RIGHT', 'Aim, focus fire and throw utility at the cursor point.'],
+            ['DRAG RIGHT', 'Aim, focus fire and throw utility at that point.'],
+            ['SLOT CARDS', 'Tap a card in the weapon dock to pick primary, sidearm, melee or utility.'],
             ['RELOAD', 'Reload the selected gun, then the other one.'],
             ['MELEE', 'Quick-use melee at the nearest infected.'],
             ['UTILITY', 'Quick-use utility at your aim point.'],
             ['SWAP', 'Switch between primary and sidearm.'],
             ['SLOT', 'Cycle main trigger: guns → melee → utility.'],
             ['ULT', 'Unleash your ultimate when the bar is full.'],
-            ['SHOP', 'Top-right button opens the field shop.'],
-            ['PAUSE', 'Top-right button pauses the run.'],
-            ['1 2 3', 'Tap an upgrade card to choose it.'],
+            ['SHOP / PAUSE', 'Top-right buttons open the field shop and pause the run.'],
+            ['UPGRADES', 'Tap one of the three cards to choose it.'],
           ]
         : [
             ['W A S D / ARROWS', 'Move the survivor.'],
             ['LMB', 'Focus fire on the threat nearest the cursor.'],
-            ['X / TAB / 1 / 2', 'Swap weapons: X toggles, 1 primary, 2 sidearm.'],
+            ['1 2 3 4', 'Select primary, sidearm, melee or utility directly.'],
+            ['MOUSE WHEEL', 'Cycle equipment slots: primary → sidearm → melee → utility.'],
+            ['X / TAB', 'Swap between primary and sidearm.'],
             ['R', 'Reload the selected gun, then the other.'],
             ['Q', 'Quick-use melee at the nearest infected.'],
             ['E / RMB', 'Quick-use utility at the cursor.'],
             ['V', 'Cycle main trigger: guns → melee → utility.'],
             ['F', 'Unleash your ultimate when the bar is full.'],
             ['T', 'Toggle auto-fire on / off.'],
-            ['B', 'Open the field shop during a run.'],
-            ['ESC / P', 'Pause the run.'],
+            ['B / ESC', 'Open the field shop / pause the run.'],
             ['1 2 3 / R', 'Pick an upgrade card / reroll it.'],
           ];
       body = `<div class="brief-controls">${rows.map(([k, v]) => `<div class="brief-row"><kbd>${escapeHtml(k)}</kbd><span>${escapeHtml(v)}</span></div>`).join('')}</div>
-        <div class="brief-tips"><b>FIELD TIPS</b>
-          <span>${touch ? 'Auto-fire is ON by default. Turn it off in Settings and hold DRAG to shoot.' : 'Auto-fire is ON by default. Turn it off in Settings and hold LMB to shoot.'} Killstreaks reset after 6 seconds without a kill. Kills, fast streaks and charms charge your ultimate bar. Nightmare caps at 99% — break it with 650 kills after 20:00 for MAXIMUM 100%.</span>
-        </div>`;
-    } else {
+        <div class="brief-tips"><b>KILLSTREAK</b><span>Each infected kill adds 1 to your killstreak. Kill again within 6 seconds to keep the chain alive; the glowing line shows the time left. Every 20 chained kills pays a coin bonus. Fast kills add extra ultimate charge and headshots add more. The chain resets after 6 seconds without a kill.</span></div>
+        <div class="brief-tips"><b>ULTIMATE &amp; MORE</b><span>Kills (+0.32), fast chains, charms (+0.55 per charm point), headshots (+0.18), bosses (+10) and revives (+15) charge the ultimate bar. Press F (or tap ULT) when it is full. Buy and equip 8 ultimates in Shop → ULTIMATES. Auto-fire is ON by default (T toggles). Nightmare caps at 99% — break it after 20:00 with 650 kills for MAXIMUM 100%.</span></div>`;
+    } else if (kind === 'bestiary') {
       const Behavior: Record<string, { behavior: string; ability: string }> = {
         walker: { behavior: 'Shambles straight at the survivor in packs.', ability: 'None. Relentless numbers; dangerous when they surround you.' },
         runner: { behavior: 'Sprints at high speed and zig-zags to dodge shots.', ability: 'Zig-zag burst: erratic movement up close.' },
@@ -1084,7 +1182,7 @@ export class UI {
         const b = Behavior[k];
         return `<article class="bestiary-card" style="--ac:${d.color};--gl:${d.glow}">
           <div class="bc-head"><span class="bc-badge" style="color:${d.glow}">${escapeHtml(d.xpLabel)}</span><h3>${escapeHtml(d.name)}</h3></div>
-          <div class="bc-art" style="--ac:${d.color};--gl:${d.glow}"><i></i></div>
+          <div class="bc-art" style="--ac:${d.color};--gl:${d.glow}"><canvas class="bc-canvas" data-enemy="${k}" aria-label="${escapeHtml(d.name)}"></canvas></div>
           <p class="bc-behavior"><b>BEHAVIOR</b>${escapeHtml(b.behavior)}</p>
           <p class="bc-ability"><b>SPECIAL</b>${escapeHtml(b.ability)}</p>
           <div class="bc-stats">
@@ -1097,7 +1195,14 @@ export class UI {
           </div>
         </article>`;
       }).join('')}</div>
-      <div class="brief-tips"><b>NOTE</b><span>Damage shown is base damage before danger scaling. Health is NOT shown because it scales with danger and Hardcore mode. Elites and bosses drop far more coins, charms and zombie heads.</span></div>`;
+      <div class="brief-tips"><b>NOTE</b><span>Artwork is the real in-game sprite. Damage shown is base damage before danger scaling. Health is NOT shown because it scales with danger and Hardcore mode. Elites, Hunters and bosses drop far more coins, charms and zombie heads.</span></div>`;
+    } else {
+      body = `<div class="brief-bestiary brief-powerups">${POWERUPS.map((p) => `<article class="bestiary-card" style="--ac:${p.ac};--gl:${p.gl}">
+          <div class="bc-head"><span class="bc-badge" style="color:${p.gl}">${escapeHtml(p.badge)}</span><h3>${escapeHtml(p.title)}</h3></div>
+          <div class="bc-art" style="--ac:${p.ac};--gl:${p.gl}"><canvas class="bc-canvas" data-pickup="${p.kind}" aria-label="${escapeHtml(p.title)}"></canvas></div>
+          <p class="bc-behavior">${escapeHtml(p.text)}</p>
+        </article>`).join('')}</div>
+      <div class="brief-tips"><b>DROPS</b><span>Coins and charms are pulled to you from far away. Ammo boxes and medkits are always picked up, even at full reserve or full health. Every boss drops a supply cache: 5–7 golden charms, a coin burst, 3–5 zombie heads, an ammo box and a medkit.</span></div>`;
     }
     this.setOverlay(
       `<div class="screen pane-screen brief-screen">
@@ -1107,6 +1212,21 @@ export class UI {
       </div>`,
       'briefing',
     );
+    this.paintBriefArt(kind);
+  }
+
+  /** Paints the real in-game sprites into briefing canvases (bestiary infected and powerup pickups). */
+  private paintBriefArt(kind: BriefKind) {
+    const paint = () => {
+      if (this.overlay.dataset.screen !== 'briefing') return;
+      if (kind === 'bestiary') {
+        this.overlay.querySelectorAll<HTMLCanvasElement>('canvas[data-enemy]').forEach((c) => drawEnemyPortrait(c, c.dataset.enemy as EnemyKind));
+      } else if (kind === 'powerups') {
+        this.overlay.querySelectorAll<HTMLCanvasElement>('canvas[data-pickup]').forEach((c) => drawPickupPreview(c, c.dataset.pickup as PickupKind));
+      }
+    };
+    paint();
+    window.requestAnimationFrame(paint);
   }
 
   // ─────────────── tutorial panel, announce, toast ───────────────
@@ -1126,6 +1246,177 @@ export class UI {
   hideTutorial() {
     this.tutorial = null;
     this.$['tutorial-panel']?.classList.add('hidden');
+    this.hideTutorialTour();
+  }
+
+  // ─────────────── guided HUD tour ───────────────
+
+  /** True when the tour's Continue button has spawned (1 second after each callout appears). */
+  tourContinueReady(): boolean {
+    return this.tourActive && !!this.tourCalloutEl && performance.now() >= this.tourReadyAt;
+  }
+
+  private tourTargetRect(selector: string): DOMRect | null {
+    const el = document.querySelector<HTMLElement>(selector);
+    if (!el) return null;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return null;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4 ? r : null;
+  }
+
+  /** Starts the HUD tour on the current tutorial step. Returns false when no HUD area is available. */
+  showTutorialTour(step: number, total: number): boolean {
+    this.hideTutorialTour();
+    const touch = !!this.game.touch?.enabled;
+    const showMap = this.game.profile.settings.showMinimap && !touch;
+    this.tourSpots = TOUR_SPOTS.filter((s) => {
+      if (s.touchOnly && !touch) return false;
+      if (s.needsMinimap && !showMap) return false;
+      return this.tourTargetRect(s.selector) !== null;
+    });
+    if (!this.tourSpots.length) return false;
+    this.tourStep = step;
+    this.tourTotal = total;
+    this.tourIndex = 0;
+    this.tourActive = true;
+    const wrap = document.createElement('div');
+    wrap.className = 'tut-tour';
+    wrap.id = 'tut-tour';
+    wrap.innerHTML = `<div class="tt-spot" id="tt-spot"></div><div class="tt-callout" id="tt-callout" role="dialog" aria-live="polite"></div>`;
+    this.hud.appendChild(wrap);
+    this.tourEl = wrap;
+    this.tourSpotEl = wrap.querySelector<HTMLElement>('#tt-spot');
+    this.tourCalloutEl = wrap.querySelector<HTMLElement>('#tt-callout');
+    this.renderTourSpot();
+    return true;
+  }
+
+  private renderTourSpot() {
+    const spot = this.tourSpots[this.tourIndex];
+    const callout = this.tourCalloutEl;
+    if (!spot || !callout) return;
+    callout.dataset.side = spot.prefer;
+    callout.innerHTML = `
+      <div class="tt-head">
+        <span class="tt-step">STEP ${this.tourStep + 1} / ${this.tourTotal} · HUD TOUR ${this.tourIndex + 1} / ${this.tourSpots.length}</span>
+        <button class="tt-skip" type="button">SKIP TUTORIAL</button>
+      </div>
+      <div class="tt-bounce"><span class="tt-bounce-ic">${icon('arrow')}</span><b>${escapeHtml(spot.title)}</b></div>
+      <p class="tt-text">${escapeHtml(this.game.touch?.enabled && spot.textTouch ? spot.textTouch : spot.text)}</p>
+      <div class="tt-foot">
+        <span class="tt-hint">READ THE TIP…</span>
+        <button class="tt-next" type="button" disabled>${icon('check')} CONTINUE <kbd>ENTER</kbd></button>
+      </div>`;
+    callout.querySelector('.tt-next')?.addEventListener('click', () => this.game.continueTutorialTour());
+    callout.querySelector('.tt-skip')?.addEventListener('click', () => this.game.skipTutorial());
+    this.tourReadyAt = performance.now() + 1000;
+    this.tourLayoutTick = 0;
+    this.layoutTutorialTour(true);
+  }
+
+  /** Shows the next tour callout, or closes the tour and returns false after the last one. */
+  advanceTutorialTour(): boolean {
+    if (!this.tourActive) return false;
+    this.tourIndex += 1;
+    if (this.tourIndex >= this.tourSpots.length) {
+      this.hideTutorialTour();
+      return false;
+    }
+    this.renderTourSpot();
+    return true;
+  }
+
+  hideTutorialTour() {
+    this.tourActive = false;
+    this.tourEl?.remove();
+    this.tourEl = null;
+    this.tourSpotEl = null;
+    this.tourCalloutEl = null;
+    this.tourSpots = [];
+  }
+
+  /** Places the spotlight over the target HUD element and the bouncing callout in the nearest free space. */
+  layoutTutorialTour(force = false) {
+    const spot = this.tourSpots[this.tourIndex];
+    if (!spot || !this.tourSpotEl || !this.tourCalloutEl) return;
+    const target = document.querySelector<HTMLElement>(spot.selector);
+    if (!target) return;
+    const r = target.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
+    const hudRect = this.hud.getBoundingClientRect();
+    const pad = 5;
+    const s = { left: r.left - hudRect.left - pad, top: r.top - hudRect.top - pad, width: r.width + pad * 2, height: r.height + pad * 2 };
+    const sp = this.tourSpotEl;
+    sp.style.left = `${Math.round(s.left)}px`;
+    sp.style.top = `${Math.round(s.top)}px`;
+    sp.style.width = `${Math.round(s.width)}px`;
+    sp.style.height = `${Math.round(s.height)}px`;
+    const callout = this.tourCalloutEl;
+    const vw = hudRect.width || window.innerWidth;
+    const vh = hudRect.height || window.innerHeight;
+    const cw = callout.offsetWidth || 330;
+    const ch = callout.offsetHeight || 190;
+    const gap = 14;
+    const edge = 8;
+    const pos = {
+      right: { x: s.left + s.width + gap, y: s.top },
+      left: { x: s.left - cw - gap, y: s.top },
+      below: { x: s.left + s.width / 2 - cw / 2, y: s.top + s.height + gap },
+      above: { x: s.left + s.width / 2 - cw / 2, y: s.top - ch - gap },
+    };
+    const order: Record<TourSpot['prefer'], (keyof typeof pos)[]> = {
+      right: ['right', 'below', 'above', 'left'],
+      left: ['left', 'below', 'above', 'right'],
+      below: ['below', 'right', 'left', 'above'],
+      above: ['above', 'right', 'left', 'below'],
+    };
+    const fits = (p: { x: number; y: number }) => p.x >= edge && p.y >= edge && p.x + cw <= vw - edge && p.y + ch <= vh - edge;
+    let side: keyof typeof pos | null = order[spot.prefer].find((k) => fits(pos[k])) ?? null;
+    let picked = side ? pos[side] : null;
+    if (!picked) {
+      // No side fits cleanly: clamp every candidate into the viewport and pick the one that hides the least.
+      let bestScore = Infinity;
+      for (const key of Object.keys(pos) as (keyof typeof pos)[]) {
+        const p = pos[key];
+        const x = clamp(p.x, edge, Math.max(edge, vw - cw - edge));
+        const y = clamp(p.y, edge, Math.max(edge, vh - ch - edge));
+        const ox = Math.max(0, Math.min(x + cw, s.left + s.width) - Math.max(x, s.left));
+        const oy = Math.max(0, Math.min(y + ch, s.top + s.height) - Math.max(y, s.top));
+        const score = ox * oy + Math.abs(x - p.x) * 2 + Math.abs(y - p.y) * 2;
+        if (score < bestScore) { bestScore = score; picked = { x, y }; side = key; }
+      }
+    }
+    if (!picked || !side) return;
+    const x = clamp(picked.x, edge, Math.max(edge, vw - cw - edge));
+    const y = clamp(picked.y, edge, Math.max(edge, vh - ch - edge));
+    const key = `${Math.round(x)},${Math.round(y)},${side}`;
+    if (force || callout.dataset.pos !== key) {
+      callout.dataset.pos = key;
+      callout.dataset.side = side;
+      callout.style.left = `${Math.round(x)}px`;
+      callout.style.top = `${Math.round(y)}px`;
+    }
+  }
+
+  /** Reveals the Continue button one second after a callout appears and keeps the callout anchored. */
+  private tickTutorialTour(dt: number) {
+    if (!this.tourActive || !this.tourCalloutEl) return;
+    if (performance.now() >= this.tourReadyAt) {
+      const btn = this.tourCalloutEl.querySelector<HTMLButtonElement>('.tt-next');
+      if (btn && btn.disabled) {
+        btn.disabled = false;
+        btn.classList.add('show');
+        const hint = this.tourCalloutEl.querySelector<HTMLElement>('.tt-hint');
+        if (hint) hint.textContent = this.game.touch?.enabled ? 'TAP CONTINUE' : 'PRESS ENTER OR CLICK CONTINUE';
+        this.layoutTutorialTour(true);
+      }
+    }
+    this.tourLayoutTick -= dt;
+    if (this.tourLayoutTick <= 0) {
+      this.tourLayoutTick = 0.2;
+      this.layoutTutorialTour(false);
+    }
   }
 
   announce(kicker: string, title: string, subtitle: string, tone: 'area' | 'boss' | 'gold' | 'danger' | 'info' = 'area', duration = 2.6) {
@@ -1571,8 +1862,7 @@ export class UI {
     const chipKey = [
       run.primary.weaponId, run.primary.mag, run.primary.reserve, run.primary.reloading ? 1 : 0,
       run.secondary.weaponId, run.secondary.mag, run.secondary.reserve, run.secondary.reloading ? 1 : 0,
-      run.melee.weaponId, run.melee.charges, Math.floor(run.melee.chargeTimer * 4),
-      run.utility.weaponId, run.utility.charges, cur, run.activeSlot,
+      run.melee.weaponId, run.utility.weaponId, run.utility.charges, cur, run.activeSlot,
     ].join('|');
     if (this.cache['chips'] !== chipKey) {
       this.cache['chips'] = chipKey;
@@ -1584,26 +1874,25 @@ export class UI {
           const gs = run[key];
           if (gs.reloading) ammo = `<em class="reloading">RELOAD</em>`;
           else ammo = `<b>${gs.mag}</b><span>/${gs.reserve}</span>`;
-        } else if (key === 'melee') {
-          ammo = `<b>${run.melee.charges}</b><span>/${run.melee.maxCharges}</span>`;
-        } else {
+        } else if (key === 'utility') {
           ammo = `<b>${run.utility.charges}</b><span>/${run.utility.maxCharges}</span>`;
         }
-        return `<div class="slot-chip ${active ? 'active' : ''} ${key}">
+        // Melee weapons use swings, not ammunition: the melee card never shows an ammo count.
+        return `<button type="button" class="slot-chip ${active ? 'active' : ''} ${key}" data-slot="${key}" aria-pressed="${active}" title="${escapeHtml(label)} · ${escapeHtml(cdef.name)}">
           <span class="sc-key">${hotkey}</span>
           <span class="sc-ic">${icon(cdef.icon)}</span>
           <span class="sc-body"><small>${label}</small><b class="sc-name">${escapeHtml(cdef.name)}</b></span>
-          <span class="sc-ammo">${ammo}</span>
-        </div>`;
+          ${ammo ? `<span class="sc-ammo">${ammo}</span>` : ''}
+        </button>`;
       };
       this.$['slot-chips'].innerHTML =
         chip('primary', 'PRIMARY', '1', run.activeSlot === 'gun' && cur === 'primary') +
         chip('secondary', 'SIDEARM', '2', run.activeSlot === 'gun' && cur === 'secondary') +
-        chip('melee', 'MELEE', 'V', run.activeSlot === 'melee') +
-        chip('utility', 'UTILITY', 'V', run.activeSlot === 'utility');
+        chip('melee', 'MELEE', '3', run.activeSlot === 'melee') +
+        chip('utility', 'UTILITY', '4', run.activeSlot === 'utility');
     }
     // Weapon dock mode label: gun auto/manual fire or melee/utility active slot.
-    const modeLabel = run.activeSlot === 'melee' ? 'MELEE ACTIVE · V' : run.activeSlot === 'utility' ? 'UTILITY ACTIVE · V' : game.profile.settings.autoFire ? 'AUTO-FIRE · T' : 'MANUAL FIRE · HOLD LMB';
+    const modeLabel = run.activeSlot === 'melee' ? 'MELEE ACTIVE · 3' : run.activeSlot === 'utility' ? 'UTILITY ACTIVE · 4' : game.profile.settings.autoFire ? 'AUTO-FIRE · T' : 'MANUAL FIRE · HOLD LMB';
     this.setText('wc-mode', modeLabel);
     this.$['wc-mode']?.classList.toggle('manual', run.activeSlot === 'gun' && !game.profile.settings.autoFire);
     this.$['wc-mode']?.classList.toggle('slot-alt', run.activeSlot !== 'gun');
@@ -1666,6 +1955,7 @@ export class UI {
     }
     const dist = districtAt(game.world, p.x, p.y);
     this.setText('minimap-district', dist.name);
+    this.tickTutorialTour(game.lastDt);
   }
 
   private buildMinimapBase() {

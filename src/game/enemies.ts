@@ -1010,6 +1010,65 @@ const drawTurret = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   ctx.restore();
 };
 
+/** Visual reach of each infected sprite in local units, used to fit the bestiary portraits. */
+const PORTRAIT_EXTENTS: Record<string, { x: number; y: number; scale: number }> = {
+  walker: { x: 38, y: 18, scale: 2.0 },
+  runner: { x: 34, y: 22, scale: 1.9 },
+  spitter: { x: 34, y: 27, scale: 1.7 },
+  brute: { x: 42, y: 42, scale: 1.25 },
+  screamer: { x: 30, y: 26, scale: 2.0 },
+  elite: { x: 42, y: 42, scale: 1.5 },
+  hunter: { x: 34, y: 34, scale: 1.7 },
+  turret: { x: 44, y: 26, scale: 1.7 },
+  egg: { x: 32, y: 32, scale: 1.7 },
+};
+
+/** Draws the real in-game infected sprite into a canvas for the tutorial bestiary. */
+export const drawEnemyPortrait = (canvas: HTMLCanvasElement, kind: EnemyKind) => {
+  const def = ENEMY_DEFS[kind];
+  const ext = PORTRAIT_EXTENTS[kind];
+  if (!def || !ext) return;
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(140, rect.width || 240);
+  const cssH = Math.max(64, rect.height || 100);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  const fit = Math.max(0.6, Math.min(ext.scale, (cssW / 2 - 8) / ext.x, (cssH / 2 - 4) / ext.y));
+  const dummy = {
+    id: 3, kind, def, name: def.name, x: 0, y: 0, radius: def.radius, hp: def.hp, maxHp: def.hp, speed: def.speed, damage: def.damage,
+    facing: 0, vx: 0, vy: 0, knockVx: 0, knockVy: 0, attackTimer: 0, attackCooldown: def.attackCooldown, hitFlash: 0,
+    slowTimer: 0, slowFactor: 1, stunTimer: 0, burnTimer: 0, burnDps: 0, burnTick: 0, bleedTimer: 0, bleedDps: 0, bleedTick: 0,
+    buffTimer: 0, anim: 0.9, spawnGrace: 0, dead: false, charmType: def.charmType, charmDrops: def.charmDrops, coinMin: def.coinMin, coinMax: def.coinMax,
+    spitTimer: 0, spitWindup: 0, strafeDir: 1, slamTimer: 0, slamWindup: 0, slamX: 0, slamY: 0, slamRadius: 0, screamTimer: 0, screamWindup: 0,
+    eliteVariant: kind === 'elite' ? 'aegis' : null, shield: kind === 'elite' ? 40 : 0, shieldMax: kind === 'elite' ? 70 : 0, shieldTimer: 0,
+    abilityTimer: 0, chargeWindup: 0, chargeTimer: 0, chargeVx: 0, chargeVy: 0, chargeHit: false, attackAnim: 0,
+    hatchTimer: 2.4, boss: null, losTimer: 0, hasLos: true, trailTimer: 0,
+  } as unknown as Enemy;
+  ctx.save();
+  ctx.translate(cssW / 2, cssH / 2 + 2);
+  ctx.scale(fit, fit);
+  // soft ground shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.42)';
+  ctx.beginPath();
+  ctx.ellipse(2, kind === 'brute' ? 30 : def.radius * 0.82, def.radius * 0.95, def.radius * 0.38, 0, 0, TAU);
+  ctx.fill();
+  if (kind === 'walker') drawWalker(ctx, dummy, 0, 0.8);
+  else if (kind === 'runner') drawRunner(ctx, dummy, 0, 0.8);
+  else if (kind === 'spitter') drawSpitter(ctx, dummy, 0);
+  else if (kind === 'brute') drawBrute(ctx, dummy, 0, 0.8);
+  else if (kind === 'screamer') drawScreamer(ctx, dummy, 0);
+  else if (kind === 'elite') drawElite(ctx, dummy, 0, 0.8);
+  else if (kind === 'egg') drawEgg(ctx, dummy, 0);
+  else if (kind === 'hunter') drawHunter(ctx, dummy, 0);
+  else if (kind === 'turret') drawTurret(ctx, dummy, 0);
+  ctx.restore();
+};
+
 export const drawEnemies = (ctx: CanvasRenderingContext2D, game: Game, time: number) => {
   const cam = game.cam;
   const left = cam.x - cam.viewW / 2 - 120;

@@ -341,6 +341,28 @@ export class RunState {
     return this.activeSlot;
   }
 
+  /** Picks one of the four equipment slots directly (1–4 keys, mouse wheel, slot chips). Returns true when the active trigger changed. */
+  selectSlot(slot: SlotKey): boolean {
+    if (slot === 'primary' || slot === 'secondary') {
+      const changed = this.activeSlot !== 'gun' || this.currentGun !== slot;
+      this.activeSlot = 'gun';
+      this.currentGun = slot;
+      return changed;
+    }
+    const changed = this.activeSlot !== slot;
+    this.activeSlot = slot;
+    return changed;
+  }
+
+  /** Cycles equipment slots in order: primary → sidearm → melee → utility. dir is the wheel notch count. */
+  cycleEquipSlot(dir: number): SlotKey {
+    const order: SlotKey[] = ['primary', 'secondary', 'melee', 'utility'];
+    const cur: SlotKey = this.activeSlot === 'gun' ? this.currentGun : this.activeSlot;
+    const idx = Math.max(0, order.indexOf(cur));
+    const step = ((dir % 4) + 4) % 4;
+    return order[(idx + step) % 4];
+  }
+
   currentGunRt(): GunRuntime {
     return this.guns![this.currentGun];
   }

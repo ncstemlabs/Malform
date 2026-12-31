@@ -32,7 +32,7 @@ import type { PlayerState } from './player';
 import { spawnBossEnemy, spawnEnemy, findSpawnPosition, updateEnemies, drawEnemies } from './enemies';
 import { currentBoss } from './bosses';
 import {
-  damageEnemy, damagePlayer, explodeAt, killEnemy, updateWeapons, updateProjectiles, updateDrone, useMelee, useUtility,
+  damageEnemy, damagePlayer, explodeAt, killEnemy, updateWeapons, updateProjectiles, updateDrone, useMelee, useUtility, selectSlot,
 } from './combat';
 import type { DamageOpts, DamageResult, ExplodeOpts } from './combat';
 import { updatePickups, drawPickups, spawnPickupAt, spawnBossRewards } from './pickups';
@@ -42,7 +42,7 @@ import {
 } from './worldfx';
 import {
   createTutorialState, startTutorialStep, updateTutorial, onTutorialPickup, onTutorialUpgradeSelected, onTutorialPurchase, onTutorialEnemyKilled,
-  tutorialStepId, TUTORIAL_STARTER_COST, isTrainingShopStep, clawbackTutorialCoins,
+  tutorialStepId, finishTourStep, TUTORIAL_STARTER_COST, isTrainingShopStep, clawbackTutorialCoins,
 } from './tutorial';
 import type { TutorialState } from './tutorial';
 import type {
@@ -189,6 +189,10 @@ export class Game {
     this.resize();
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.state === 'playing') this.pauseGame();
+    });
+    // Switching windows or apps pauses the run so the survivor is never lost while away.
+    window.addEventListener('blur', () => {
+      if (this.state === 'playing') this.pauseGame();
     });
     this.applyAudioSettings();
     this.ui.applySettings();
@@ -1316,30 +1320,35 @@ export class Game {
       onTutorialEnemyKilled(this, e);
       return;
     }
-    this.registerStreakKill(headshot);
+    // Brood Eggs do not count as kills, so hatching or destroying one does not extend the killstreak either.
+    if (e.kind !== 'egg') this.registerStreakKill(headshot);
   }
 
-  /** Time-aware killstreak + ultimate charge shared by normal kills and boss kills. */
+  /**
+   * Killstreak + ultimate charge shared by normal kills and boss kills.
+   * Every infected kill adds exactly 1 to the killstreak; the chain resets after 6 seconds without a kill.
+   * Kill speed never changes the counter — it only adds bonus ultimate charge.
+   */
   private registerStreakKill(headshot: boolean) {
     const run = this.run;
     if (!run || run.mode === 'tutorial') return;
     const gap = Math.max(0, run.elapsed - this.lastKillAt);
     this.lastKillAt = run.elapsed;
     this.streakTimer = 6;
-    const speedTier = gap <= 0.35 ? 3 : gap <= 1.2 ? 2 : gap <= 2.8 ? 1 : gap <= 5 ? 0 : -1;
-    const points = 1 + Math.max(0, speedTier);
-    const before = this.streak;
-    this.streak += points;
+    const speedTier = gap <= 0.35 ? 3 : gap <= 1.2 ? 2 : gap <= 2.8 ? 1 : 0;
+    this.streak += 1;
     if (this.streak > this.streakBest) this.streakBest = this.streak;
-    // Ultimate charge: every kill, plus extra for streak speed and headshots.
+    // Ultimate charge: every kill, plus extra for fast chain kills and headshots.
     run.addUltCharge(0.32, 'kill');
-    run.addUltCharge(points * (0.2 + this.streak / 500), 'streak');
+    if (speedTier > 0) {
+      const chainCharge = (0.14 + 0.05 * speedTier) * (1 + Math.min(2, this.streak / 100));
+      run.addUltCharge(chainCharge, 'streak');
+    }
     if (headshot) run.addUltCharge(0.18, 'headshot');
-    // Streak milestones pay a small capped coin bonus. The faster the chain, the more often milestones land.
-    const beforeTier = Math.floor(before / 20);
-    const afterTier = Math.floor(this.streak / 20);
-    if (afterTier > beforeTier) {
-      const bonus = Math.min(90, 10 + afterTier * 6);
+    // Every 20 kills in one chain pays a small, capped coin bonus.
+    if (this.streak % 20 === 0) {
+      const tier = this.streak / 20;
+      const bonus = Math.min(90, 10 + tier * 6);
       this.profile.coins += bonus;
       run.coinsEarned += bonus;
       this.addFloat(this.player.x, this.player.y - 68, `KILLSTREAK ×${this.streak}   +${bonus} COINS`, '#ffd76a', 18, true);
@@ -1347,7 +1356,7 @@ export class Game {
       this.spawnBurst(this.player.x, this.player.y, 14, '#ffd76a', 200, 0.5, 'spark');
       this.audio.play('coin');
       this.markDirty();
-    } else if (speedTier >= 2 && this.streak % 5 === 0) {
+    } else if (this.streak % 10 === 0) {
       this.addFloat(this.player.x, this.player.y - 56, `KILLSTREAK ×${this.streak}`, '#ffb347', 14, true);
     }
   }
@@ -1691,6 +1700,7 @@ export class Game {
         if (inp.consume('Escape') || inp.consume('KeyP')) this.pauseGame();
         else if (inp.consume('KeyB')) this.openShopInRun();
         else if (inp.consume('KeyF') || inp.consume('Numpad0')) this.useUltimate();
+        else if ((inp.consume('Enter') || inp.consume('NumpadEnter')) && tutorialStepId(this) === 'tour' && this.ui.tourContinueReady()) this.continueTutorialTour();
         else if (inp.consume('KeyT')) {
           this.setSetting('autoFire', !this.profile.settings.autoFire);
           this.ui.toast(this.profile.settings.autoFire ? 'AUTO-FIRE ON' : 'AUTO-FIRE OFF — hold LMB / touch aim to fire', 'info', 'fire');
@@ -1736,7 +1746,7 @@ export class Game {
     return this.state === 'playing' || this.state === 'paused' || this.state === 'upgrade' || this.state === 'briefing' || this.state === 'dead' || this.state === 'tutorialComplete' || (this.state === 'shop' && this.shopReturn !== 'menu');
   }
 
-  /** Closes a tutorial briefing overlay (controls / bestiary) and advances to the next step. */
+  /** Closes a tutorial briefing overlay (controls / bestiary / powerups) and advances to the next step. */
   continueTutorialBrief() {
     if (this.state !== 'briefing' || !this.tutorial) return;
     this.state = 'playing';
@@ -1744,6 +1754,21 @@ export class Game {
     this.ui.hideOverlay();
     this.audio.play('click');
     startTutorialStep(this, this.tutorial.step + 1);
+  }
+
+  /** Advances the guided HUD tour. Ends the tour step after the last callout. */
+  continueTutorialTour() {
+    if (this.state !== 'playing' || !this.tutorial || tutorialStepId(this) !== 'tour') return;
+    if (!this.ui.tourContinueReady()) return;
+    this.audio.play('click');
+    if (this.ui.advanceTutorialTour()) return;
+    finishTourStep(this);
+  }
+
+  /** Selects an equipment slot from a tapped HUD slot chip. */
+  selectEquipSlot(slot: SlotKey) {
+    if (!this.run || this.state !== 'playing') return;
+    selectSlot(this, slot);
   }
 
   // ─────────────── rendering ───────────────

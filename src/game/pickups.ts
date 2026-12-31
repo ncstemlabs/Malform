@@ -42,8 +42,9 @@ export const DROP_CONFIG = {
   /** Coins and charms drift toward the survivor from farther away so ranged kills still reward the player. */
   lootDriftRadius: 320,
   supplyDriftRadius: 200,
+  // Ammo boxes are generous: every common infected has a real chance to drop one.
   ammoChance: {
-    walker: 0.045, runner: 0.04, spitter: 0.07, brute: 0.16, screamer: 0.075, elite: 0.30, hunter: 0.35, turret: 0.20, egg: 0, boss: 1,
+    walker: 0.14, runner: 0.12, spitter: 0.20, brute: 0.42, screamer: 0.20, elite: 0.60, hunter: 0.70, turret: 0.50, egg: 0, boss: 1,
   } as Record<string, number>,
   healthChance: {
     walker: 0.012, runner: 0.01, spitter: 0.02, brute: 0.05, screamer: 0.02, elite: 0.10, hunter: 0.12, turret: 0.05, egg: 0, boss: 1,
@@ -494,6 +495,32 @@ const drawPickup = (ctx: CanvasRenderingContext2D, pk: Pickup, time: number) => 
     ctx.fillStyle = 'rgba(255,255,255,0.3)'; ctx.fillRect(-3.5, -6, 2.5, 17);
     ctx.restore();
   }
+  ctx.restore();
+};
+
+/** Draws one pickup sprite into a canvas for the tutorial powerup cards. */
+export const drawPickupPreview = (canvas: HTMLCanvasElement, kind: PickupKind) => {
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(120, rect.width || 220);
+  const cssH = Math.max(64, rect.height || 96);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  const pk: Pickup = {
+    id: 1, kind, x: 0, y: 0, vx: 0, vy: 0, value: 1, age: 0, lifetime: 999, magnet: false, seed: 1.4, collected: false, textual: '',
+  };
+  const scale = Math.min(
+    kind === 'coin' ? 2.9 : kind === 'head' ? 1.9 : kind.startsWith('charm') ? 1.9 : 1.8,
+    (cssH / 2 - 6) / (kind === 'coin' || kind.startsWith('charm') ? 18 : 22),
+  );
+  ctx.save();
+  ctx.translate(cssW / 2, cssH / 2 + 2);
+  ctx.scale(scale, scale);
+  drawPickup(ctx, pk, 0.8);
   ctx.restore();
 };
 

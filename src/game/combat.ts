@@ -1,6 +1,8 @@
 import { angleDiff, clamp, dist, rand, segmentCircleHit, TAU } from '../core/utils';
 import { pointBlocked } from '../core/collision';
+import { WEAPONS } from '../data/weapons';
 import type { GunRuntime } from '../data/weapons';
+import type { SlotKey } from '../core/types';
 import type { Enemy, PlayerProjectile, EnemyProjectile, ThrownUtility } from './entities';
 import type { Game } from './Game';
 import { spawnDrops, spawnBossRewards } from './pickups';
@@ -364,10 +366,17 @@ export const updateWeapons = (game: Game, dt: number) => {
   // Utility: E or right click
   if (input.consume('KeyE') || input.rightClicked) useUtility(game);
 
-  // Weapon switch: X or Tab toggles primary / sidearm, 1 selects primary, 2 selects the sidearm.
-  if (input.consume('KeyX') || input.consume('Tab')) switchGun(game, run.currentGun === 'primary' ? 'secondary' : 'primary');
-  if (input.consume('Digit1') || input.consume('Numpad1')) switchGun(game, 'primary');
-  if (input.consume('Digit2') || input.consume('Numpad2')) switchGun(game, 'secondary');
+  // Weapon select: X / Tab swaps guns; 1–4 pick primary, sidearm, melee and utility; the mouse wheel cycles all four.
+  if (input.consume('KeyX') || input.consume('Tab')) {
+    const target = run.activeSlot !== 'gun' ? run.currentGun : run.currentGun === 'primary' ? 'secondary' : 'primary';
+    selectSlot(game, target);
+  }
+  if (input.consume('Digit1') || input.consume('Numpad1')) selectSlot(game, 'primary');
+  if (input.consume('Digit2') || input.consume('Numpad2')) selectSlot(game, 'secondary');
+  if (input.consume('Digit3') || input.consume('Numpad3')) selectSlot(game, 'melee');
+  if (input.consume('Digit4') || input.consume('Numpad4')) selectSlot(game, 'utility');
+  const wheel = input.consumeWheel();
+  if (wheel !== 0) selectSlot(game, run.cycleEquipSlot(wheel));
 
   const primaryRt = run.guns!.primary;
   const secondaryRt = run.guns!.secondary;
@@ -466,19 +475,23 @@ export const updateWeapons = (game: Game, dt: number) => {
   void stats;
 };
 
-/** Select the active gun. X / Tab toggles, 1 picks the primary, 2 picks the sidearm. */
-export const switchGun = (game: Game, key: 'primary' | 'secondary', announce = true) => {
+/** Select the active equipment slot: 1 primary, 2 sidearm, 3 melee, 4 utility, mouse wheel or a tapped slot chip. */
+export const selectSlot = (game: Game, slot: SlotKey, announce = true) => {
   const run = game.run;
-  if (!run || run.currentGun === key) return;
-  run.currentGun = key;
+  if (!run) return;
+  if (!run.selectSlot(slot)) return;
   game.audio.play('click');
-  if (announce) {
-    const def = run.guns![key].def;
-    const label = key === 'primary' ? 'PRIMARY' : 'SIDEARM';
-    game.addFloat(game.player.x, game.player.y - 52, `${label} · ${def.name.toUpperCase()}`, key === 'primary' ? '#8fe6ff' : '#ffcf8a', 13);
-    game.spawnBurst(game.player.x, game.player.y, 5, key === 'primary' ? '#8fe6ff' : '#ffcf8a', 90, 0.3, 'spark');
-  }
+  if (!announce) return;
+  const def = WEAPONS[run[slot].weaponId];
+  if (!def) return;
+  const label = slot === 'primary' ? 'PRIMARY' : slot === 'secondary' ? 'SIDEARM' : slot === 'melee' ? 'MELEE' : 'UTILITY';
+  const color = slot === 'primary' ? '#8fe6ff' : slot === 'secondary' ? '#ffcf8a' : slot === 'melee' ? '#ffd0a0' : '#ffcf8a';
+  game.addFloat(game.player.x, game.player.y - 52, `${label} · ${def.name.toUpperCase()}`, color, 13);
+  game.spawnBurst(game.player.x, game.player.y, 5, color, 90, 0.3, 'spark');
 };
+
+/** Select the active gun. X / Tab swaps, 1 picks the primary, 2 picks the sidearm. */
+export const switchGun = (game: Game, key: 'primary' | 'secondary', announce = true) => selectSlot(game, key, announce);
 
 export const useMelee = (game: Game) => {
   const run = game.run!;
