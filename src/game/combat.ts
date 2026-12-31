@@ -50,6 +50,24 @@ export const mouseWorld = (game: Game) => {
   };
 };
 
+/** True when no building, vehicle or prop sits between (x, y) and the target. Bullets pass through tree canopies, so trees do not block fire. */
+export const hasDirectLineOfFire = (game: Game, x: number, y: number, e: Enemy): boolean => {
+  const dx = e.x - x;
+  const dy = e.y - y;
+  const len = Math.hypot(dx, dy);
+  if (len < 28) return true;
+  const colliders = game.world.colliders;
+  const steps = Math.ceil(len / 18);
+  // Skip the last few pixels: the target hugs its own cover, and the shot only needs to reach the target.
+  const endT = Math.max(0.2, (len - Math.max(10, e.radius * 0.45)) / len);
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (t < 0.05 || t > endT) continue;
+    if (pointBlocked(x + dx * t, y + dy * t, 2.5, colliders, true)) return false;
+  }
+  return true;
+};
+
 export const findCursorTarget = (game: Game, gun: GunRuntime, focus: boolean): Enemy | null => {
   const p = game.player;
   const m = mouseWorld(game);
@@ -65,6 +83,8 @@ export const findCursorTarget = (game: Game, gun: GunRuntime, focus: boolean): E
     const dy = e.y - p.y;
     const d = Math.hypot(dx, dy) - e.radius * 0.45;
     if (d > gun.range + e.radius * 0.55) continue;
+    // Never aim through solid cover. Only targets with a direct line of fire can be auto-targeted.
+    if (!hasDirectLineOfFire(game, p.x, p.y, e)) continue;
     // Nearby threats always win. The cursor only nudges the choice between similar distances.
     let score = Math.max(0, d);
     if (e.spawnGrace > 0.3) score *= 1.08;
@@ -91,6 +111,7 @@ export const findNearestTarget = (game: Game, range: number): Enemy | null => {
     if (e.dead || e.boss?.invulnerable) continue;
     const d = dist(p.x, p.y, e.x, e.y) - e.radius * 0.45;
     if (d > range + e.radius * 0.55) continue;
+    if (!hasDirectLineOfFire(game, p.x, p.y, e)) continue;
     const score = d * (e.kind === 'egg' ? 1.35 : e.spawnGrace > 0.3 ? 1.06 : 1);
     if (score < bestD) { bestD = score; best = e; }
   }
@@ -247,10 +268,11 @@ const handleGun = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, tar
         let tgt: Enemy | null = null;
         if (slot.burstTargetId != null) {
           const found = game.enemies.find((e) => e.id === slot.burstTargetId && !e.dead && !e.boss?.invulnerable);
-          if (found && dist(found.x, found.y, game.player.x, game.player.y) < rt.range + 60) tgt = found;
+          if (found && dist(found.x, found.y, game.player.x, game.player.y) < rt.range + 60 && hasDirectLineOfFire(game, game.player.x, game.player.y, found)) tgt = found;
         }
         if (!tgt) tgt = key === 'primary' ? findCursorTarget(game, rt, false) : findNearestTarget(game, rt.range);
-        const a = tgt ? Math.atan2(tgt.y - game.player.y, tgt.x - game.player.x) : angle;
+        if (!tgt) { slot.burstLeft = 0; slot.cooldown = 1 / Math.max(0.05, rt.fireRate); return; }
+        const a = Math.atan2(tgt.y - game.player.y, tgt.x - game.player.x);
         fireOneShot(game, key, rt, tgt, a);
         slot.burstLeft--;
         slot.burstTimer = rt.burstDelay;
@@ -429,7 +451,7 @@ export const useMelee = (game: Game) => {
   for (const e of game.enemies) {
     if (e.dead || e.boss?.invulnerable) continue;
     const d = dist(p.x, p.y, e.x, e.y) - e.radius;
-    if (d < bestD) { bestD = d; best = e; }
+    if (d < bestD && hasDirectLineOfFire(game, p.x, p.y, e)) { bestD = d; best = e; }
   }
   const mouse = mouseWorld(game);
   const angle = best ? Math.atan2(best.y - p.y, best.x - p.x) : Math.atan2(mouse.y - p.y, mouse.x - p.x);
@@ -456,6 +478,7 @@ export const useMelee = (game: Game) => {
     const da = Math.abs(angleDiff(Math.atan2(dy, dx), angle));
     const tolerance = rt.arc / 2 + Math.atan2(e.radius * 0.6, Math.max(24, d));
     if (da > tolerance) continue;
+    if (!hasDirectLineOfFire(game, p.x, p.y, e)) continue;
     hits++;
     const res = game.damageEnemy(e, rt.damage, {
       source: 'melee', canHeadshot: true, knockback: rt.knockback, angle: Math.atan2(dy, dx), hitX: e.x, hitY: e.y, weaponName: rt.def.name,
@@ -557,7 +580,7 @@ export const updateDrone = (game: Game, dt: number) => {
   for (const e of game.enemies) {
     if (e.dead || e.boss?.invulnerable) continue;
     const d = dist(dr.x, dr.y, e.x, e.y) - e.radius;
-    if (d < best) { best = d; target = e; }
+    if (d < best && hasDirectLineOfFire(game, dr.x, dr.y, e)) { best = d; target = e; }
   }
   if (!target) return;
   const a = Math.atan2(target.y - dr.y, target.x - dr.x);

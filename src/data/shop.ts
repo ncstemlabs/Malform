@@ -1,14 +1,18 @@
 import type { Profile } from '../core/storage';
-import { MAX_HEADSHOT_CHANCE, baseHeadshotChance, trainingCost, TRAINING_MAX_RANK, TRAINING_STEP } from '../core/storage';
-import { WEAPON_LIST, WEAPONS, SLOT_LABELS } from './weapons';
+import { MAX_HEADSHOT_CHANCE, baseHeadshotChance, trainingCost, TRAINING_MAX_RANK, TRAINING_STEP, weaponPhase } from '../core/storage';
+import {
+  WEAPON_LIST, WEAPONS, SLOT_LABELS, requirementMet, requirementText, phaseUpgradeCost, phaseBonusText, WEAPON_PHASE_MAX, phaseLabel,
+} from './weapons';
+import type { WeaponDef } from './weapons';
 import type { RunState } from '../game/run';
 import { rarityWeights } from './upgrades';
 
-export type ShopCategory = 'armory' | 'supply' | 'relics' | 'training';
+export type ShopCategory = 'primary' | 'secondary' | 'melee' | 'utility' | 'research' | 'supply' | 'relics' | 'training';
+export type ShopItemCategory = Exclude<ShopCategory, 'research'>;
 
 export interface ShopItem {
   id: string;
-  category: ShopCategory;
+  category: ShopItemCategory;
   name: string;
   subtitle: string;
   description: string;
@@ -17,17 +21,21 @@ export interface ShopItem {
   tags: string[];
 }
 
-export const SHOP_CATEGORIES: { id: ShopCategory; label: string; blurb: string }[] = [
-  { id: 'armory', label: 'ARMORY', blurb: 'Weapons stay yours forever.' },
-  { id: 'training', label: 'TRAINING', blurb: 'Permanent headshot training.' },
-  { id: 'supply', label: 'FIELD SUPPLY', blurb: 'Run-only supplies for this run.' },
-  { id: 'relics', label: 'RELICS', blurb: 'Run-only luck and upgrade tools.' },
+export const SHOP_CATEGORIES: { id: ShopCategory; label: string; blurb: string; icon: string }[] = [
+  { id: 'primary', label: 'PRIMARY', blurb: 'Main guns. Every unlock stays in your armory forever.', icon: 'rifle' },
+  { id: 'secondary', label: 'SECONDARY', blurb: 'Sidearms that cover your reloads and close threats.', icon: 'pistol' },
+  { id: 'melee', label: 'MELEE', blurb: 'Blades and hammers for when they get too close.', icon: 'knife' },
+  { id: 'utility', label: 'UTILITY', blurb: 'Throwables, medical gear and combat drones.', icon: 'utility' },
+  { id: 'research', label: 'RESEARCH', blurb: 'The Research Scientist trades weapon phases for coins and zombie heads.', icon: 'research' },
+  { id: 'supply', label: 'SUPPLY', blurb: 'Run-only supplies that help the current run.', icon: 'ammo' },
+  { id: 'relics', label: 'RELICS', blurb: 'Run-only luck and upgrade tools.', icon: 'charm' },
+  { id: 'training', label: 'TRAINING', blurb: 'Permanent headshot training for every future run.', icon: 'crosshair' },
 ];
 
 export const SHOP_ITEMS: ShopItem[] = [
-  ...WEAPON_LIST.filter((w) => w.price > 0).map((w) => ({
+  ...WEAPON_LIST.filter((w) => w.price > 0 && !w.tutorialOnly).map((w) => ({
     id: `weapon:${w.id}`,
-    category: 'armory' as ShopCategory,
+    category: w.slot as ShopItemCategory,
     name: w.name,
     subtitle: `${SLOT_LABELS[w.slot]} // ${w.codename}`,
     description: `${w.tagline} ${w.description}`,
@@ -124,6 +132,8 @@ export interface ShopView {
   count: number; // e.g. owned stacks
   effectNow: string;
   levelText: string;
+  /** Set when the item is locked behind another weapon phase. */
+  requirement?: string;
 }
 
 const relicMax: Record<string, number> = {
@@ -141,11 +151,29 @@ export const getShopView = (item: ShopItem, profile: Profile, run: RunState | nu
   if (item.weaponId) {
     const def = WEAPONS[item.weaponId];
     const owned = profile.unlockedWeapons.includes(item.weaponId);
+    if (owned) {
+      const phase = weaponPhase(profile, def.id);
+      return {
+        ...base, price: def.price, owned: true, disabled: true, count: 1, reason: 'Unlocked',
+        effectNow: `Owned · ${phaseLabel(phase)} — equip it in Loadout`,
+        levelText: 'OWNED',
+      };
+    }
+    const met = requirementMet(def, profile.unlockedWeapons, profile.weaponPhases ?? {});
+    if (!met) {
+      const req = requirementText(def);
+      return {
+        ...base, price: def.price, disabled: true, reason: req, requirement: req, count: 0,
+        effectNow: 'Locked until the required weapon reaches that phase. Upgrade it at the Research Scientist.',
+        levelText: 'LOCKED',
+      };
+    }
+    const short = profile.coins < def.price;
     return {
-      ...base, price: def.price, owned, disabled: owned || profile.coins < def.price, count: owned ? 1 : 0,
-      reason: owned ? 'Unlocked' : profile.coins < def.price ? 'Not enough coins' : '',
-      effectNow: owned ? 'Unlocked — equip it in Loadout' : 'Permanent unlock',
-      levelText: owned ? 'OWNED' : 'UNLOCK',
+      ...base, price: def.price, owned: false, disabled: short, count: 0,
+      reason: short ? `Need ${(def.price - profile.coins).toLocaleString('en-US')} more coins` : '',
+      effectNow: 'Permanent unlock · starts at Phase 1',
+      levelText: 'UNLOCK',
     };
   }
   if (item.id === 'training:headshot') {
@@ -242,4 +270,43 @@ export const getShopView = (item: ShopItem, profile: Profile, run: RunState | nu
     if (!disabled && profile.coins < price) { disabled = true; reason = 'Not enough coins'; }
   }
   return { ...base, price, maxed, disabled, reason, effectNow, levelText, count: run?.purchases[item.id] ?? 0 };
+};
+
+// ───────────── Research Scientist: weapon phase upgrades ─────────────
+
+export interface ResearchView {
+  def: WeaponDef;
+  phase: number;
+  maxed: boolean;
+  cost: { coins: number; heads: number } | null;
+  disabled: boolean;
+  reason: string;
+  bonus: string;
+  levelText: string;
+}
+
+/** Every weapon the Research Scientist can work on, in armory order. */
+export const RESEARCH_WEAPONS: WeaponDef[] = WEAPON_LIST.filter((w) => !w.tutorialOnly);
+
+export const getResearchView = (def: WeaponDef, profile: Profile): ResearchView => {
+  const phase = weaponPhase(profile, def.id);
+  const cost = phaseUpgradeCost(def, phase);
+  if (!cost) {
+    return {
+      def, phase, maxed: true, cost: null, disabled: true, reason: 'Maximum phase reached',
+      bonus: `${def.name} is at Phase ${WEAPON_PHASE_MAX}. No further upgrades exist.`,
+      levelText: `PHASE ${phase} / ${WEAPON_PHASE_MAX}`,
+    };
+  }
+  const shortCoins = profile.coins < cost.coins;
+  const shortHeads = profile.zombieHeads < cost.heads;
+  let reason = '';
+  if (shortCoins && shortHeads) reason = `Need ${(cost.coins - profile.coins).toLocaleString('en-US')} more coins and ${cost.heads - profile.zombieHeads} more heads`;
+  else if (shortCoins) reason = `Need ${(cost.coins - profile.coins).toLocaleString('en-US')} more coins`;
+  else if (shortHeads) reason = `Need ${cost.heads - profile.zombieHeads} more zombie head${cost.heads - profile.zombieHeads === 1 ? '' : 's'}`;
+  return {
+    def, phase, maxed: false, cost: { coins: cost.coins, heads: cost.heads }, disabled: !!reason, reason,
+    bonus: phaseBonusText(def, cost.target),
+    levelText: `PHASE ${phase} → ${cost.target}`,
+  };
 };

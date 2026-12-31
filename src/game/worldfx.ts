@@ -897,6 +897,7 @@ export const collectDynamicLights = (game: Game) => {
   }
   for (const pk of game.pickups) {
     if (pk.kind === 'charm_gold') lights.push({ x: pk.x, y: pk.y, radius: 74, color: '#ffd24a', strength: 0.55 });
+    else if (pk.kind === 'head') lights.push({ x: pk.x, y: pk.y, radius: 50, color: '#9dff7a', strength: 0.36 });
     else if (pk.kind === 'health') lights.push({ x: pk.x, y: pk.y, radius: 58, color: '#70f0b0', strength: 0.46 });
     else if (pk.kind === 'ammo') lights.push({ x: pk.x, y: pk.y, radius: 54, color: '#ffc46a', strength: 0.42 });
     else if (pk.kind === 'charm_green') lights.push({ x: pk.x, y: pk.y, radius: 46, color: '#69f09a', strength: 0.32 });

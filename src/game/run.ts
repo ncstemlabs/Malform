@@ -77,7 +77,8 @@ export interface SummaryUpgrade {
 }
 
 export const CHARM_POINTS = { green: 1, red: 2, gold: 4 } as const;
-export const charmGoalForLevel = (level: number) => 12 + level * 3;
+/** Upgrade bar goal per charm level: 4, 7, 11, 16, 21, 27, 34 ... Easy first pick, then it climbs. */
+export const charmGoalForLevel = (level: number) => 4 + level * 3 + Math.floor(level * level * 0.35);
 
 export const createModifiers = (): RunModifiers => ({
   luckyCoin: 0,
@@ -99,6 +100,7 @@ export class RunState {
   headshots = 0;
   bossKills: BossId[] = [];
   coinsEarned = 0;
+  headsEarned = 0;
   charmsCollected = 0;
   charmProgress = 0;
   charmLevel = 0;
@@ -150,7 +152,8 @@ export class RunState {
 
   initSlots() {
     const l = this.profile.loadout;
-    this.primary = this.makeGunSlot(l.primary);
+    // Training always starts with the weak Noob Pistol. The Starter Pistol is bought in the training shop.
+    this.primary = this.makeGunSlot(this.mode === 'tutorial' ? 'noob_pistol' : l.primary);
     this.secondary = this.makeGunSlot(l.secondary);
     this.melee = {
       weaponId: l.melee, charges: 1, maxCharges: 1, chargeTimer: 0, cooldown: 0,
@@ -191,12 +194,14 @@ export class RunState {
     const mDef = WEAPONS[this.melee.weaponId];
     const uDef = WEAPONS[this.utility.weaponId];
     if (!pDef || !sDef || !mDef || !uDef) return;
+    const phases = this.profile.weaponPhases ?? {};
+    const phaseOf = (id: string) => phases[id] ?? 1;
     this.guns = {
-      primary: buildGunRuntime(pDef, s),
-      secondary: buildGunRuntime(sDef, s),
+      primary: buildGunRuntime(pDef, s, phaseOf(this.primary.weaponId)),
+      secondary: buildGunRuntime(sDef, s, phaseOf(this.secondary.weaponId)),
     };
-    this.meleeRt = buildMeleeRuntime(mDef, s);
-    this.utilityRt = buildUtilityRuntime(uDef, s);
+    this.meleeRt = buildMeleeRuntime(mDef, s, phaseOf(this.melee.weaponId));
+    this.utilityRt = buildUtilityRuntime(uDef, s, phaseOf(this.utility.weaponId));
 
     for (const key of ['primary', 'secondary'] as const) {
       const slot = this[key];
@@ -228,9 +233,15 @@ export class RunState {
       this.melee.charges = Math.min(this.melee.charges, this.melee.maxCharges);
     }
     const uRt = this.utilityRt;
-    this.utility.maxCharges = uRt.charges;
-    if (fresh) this.utility.charges = uRt.charges;
-    this.utility.charges = Math.min(this.utility.charges, this.utility.maxCharges);
+    if (fresh) {
+      this.utility.maxCharges = uRt.charges;
+      this.utility.charges = uRt.charges;
+    } else {
+      const uDiff = uRt.charges - this.utility.maxCharges;
+      if (uDiff > 0) this.utility.charges = Math.min(uRt.charges, this.utility.charges + uDiff);
+      this.utility.maxCharges = uRt.charges;
+      this.utility.charges = Math.min(this.utility.charges, this.utility.maxCharges);
+    }
   }
 
   /** Equip a weapon already in the player's loadout. Fills all ammo/charges. */
@@ -327,6 +338,12 @@ export class RunState {
     if (n <= 0) return;
     this.coinsEarned += n;
     this.profile.coins += n;
+  }
+
+  addHeads(n: number) {
+    if (n <= 0) return;
+    this.headsEarned += n;
+    this.profile.zombieHeads += n;
   }
 
   summaryUpgrades(): SummaryUpgrade[] {

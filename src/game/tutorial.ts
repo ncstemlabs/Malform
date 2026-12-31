@@ -1,15 +1,26 @@
 import { clamp, dist, rand } from '../core/utils';
 import { spawnEnemy } from './enemies';
 import { spawnPickupAt } from './pickups';
-import { startReload, switchGun } from './combat';
+import { switchGun } from './combat';
+import type { Enemy } from './entities';
 import type { Game } from './Game';
 
-export const TUTORIAL_TOTAL = 7;
+export type TutorialStepId = 'move' | 'fire' | 'shop' | 'reload' | 'supplies' | 'charms' | 'danger';
+
+/** New survivors visit the shop and buy the Starter Pistol. Returning survivors skip that step. */
+const NEW_PLAN: TutorialStepId[] = ['move', 'fire', 'shop', 'reload', 'supplies', 'charms', 'danger'];
+const RETURNING_PLAN: TutorialStepId[] = ['move', 'fire', 'reload', 'supplies', 'charms', 'danger'];
+
+/** Training price of the Starter Pistol. The three training walkers drop exactly this many coins. */
+export const TUTORIAL_STARTER_COST = 150;
+const TUTORIAL_COIN_VALUES = [15, 15, 20];
 
 export interface TutorialState {
   step: number;
   stepTime: number;
   transition: number;
+  /** Ordered steps for this tutorial run. Depends on whether the survivor has played a normal run. */
+  plan: TutorialStepId[];
   beacon: { x: number; y: number; active: boolean; label: string };
   flags: {
     sawReload: boolean;
@@ -19,62 +30,96 @@ export interface TutorialState {
     upgrade: boolean;
   };
   spawnedIds: number[];
+  coinsDropped: number;
+  coinsCollected: number;
+  /** Total coin value collected during the fire step. Unspent training coins are clawed back when training ends. */
+  coinsValue: number;
   dangerOverride: number | null;
   finished: boolean;
 }
 
-export const createTutorialState = (): TutorialState => ({
+export const createTutorialState = (returning = false): TutorialState => ({
   step: 0,
   stepTime: 0,
   transition: 0,
+  plan: returning ? RETURNING_PLAN : NEW_PLAN,
   beacon: { x: 0, y: 0, active: false, label: '' },
   flags: { sawReload: false, ammo: false, health: false, shop: false, upgrade: false },
   spawnedIds: [],
+  coinsDropped: 0,
+  coinsCollected: 0,
+  coinsValue: 0,
   dangerOverride: null,
   finished: false,
 });
 
-const TXT: { title: string; text: string; hint: string; hintTouch?: string }[] = [
-  {
+export const tutorialStepId = (game: Game): TutorialStepId | null => {
+  const tut = game.tutorial;
+  if (!tut) return null;
+  return tut.plan[tut.step] ?? null;
+};
+
+/** True only during the mandatory training-shop step, before the Starter Pistol is bought. */
+export const isTrainingShopStep = (game: Game): boolean => {
+  const tut = game.tutorial;
+  return !!tut && !!game.run && game.run.mode === 'tutorial' && tutorialStepId(game) === 'shop' && !tut.flags.shop;
+};
+
+/** Training coins are a loan for the Starter Pistol. Remove any that were not spent on it so training cannot farm coins. */
+export const clawbackTutorialCoins = (game: Game): void => {
+  const tut = game.tutorial;
+  if (!tut || tut.coinsValue <= 0) return;
+  const spent = tut.flags.shop ? TUTORIAL_STARTER_COST : 0;
+  const owed = Math.max(0, tut.coinsValue - spent);
+  if (owed > 0) {
+    const before = game.profile.coins;
+    game.profile.coins = Math.max(0, before - owed);
+    if (game.profile.coins !== before) game.markDirty();
+  }
+  tut.coinsValue = 0;
+};
+
+const TXT: Record<TutorialStepId, { title: string; text: string; hint: string; hintTouch?: string }> = {
+  move: {
     title: 'MOVE',
     text: 'Use WASD, the arrow keys or the left stick to move. Reach the glowing beacon.',
     hint: 'W A S D  /  ARROWS',
     hintTouch: 'LEFT STICK  =  MOVE',
   },
-  {
-    title: 'AUTO-FIRE',
-    text: 'Your weapon aims and shoots the nearest infected automatically. Hold LEFT CLICK, or drag on the right side of the screen, to focus on the threat closest to you. Press X to swap to your sidearm.',
-    hint: 'NEAREST THREAT FIRST  ·  LMB = FOCUS  ·  X = SWAP GUN',
-    hintTouch: 'DRAG RIGHT SIDE = AIM  ·  TAP SWAP = CHANGE GUN',
+  fire: {
+    title: 'NOOB PISTOL',
+    text: 'Your training Noob Pistol is weak. Kill the three infected, then walk over the coins they drop.',
+    hint: 'AUTO-FIRE  ·  WALK OVER COINS',
+    hintTouch: 'LEFT STICK  =  WALK OVER COINS',
   },
-  {
+  shop: {
+    title: 'THE SHOP',
+    text: 'Coins buy better gear. Buy the Starter Pistol to retire the Noob Pistol. You cannot leave the shop until you buy it.',
+    hint: 'BUY: STARTER PISTOL (150)',
+    hintTouch: 'TAP: BUY STARTER PISTOL',
+  },
+  reload: {
     title: 'RELOAD',
     text: 'When a magazine runs dry you must reload. Watch the ring around you, then press R or tap RELOAD to top up early.',
     hint: 'R  =  RELOAD',
     hintTouch: 'TAP THE RELOAD BUTTON',
   },
-  {
+  supplies: {
     title: 'SUPPLIES',
     text: 'Walk over supplies to pick them up. Ammo boxes refill both guns. Medkits restore health, but never above your maximum.',
     hint: 'WALK OVER AMMO  +  MEDKIT',
   },
-  {
+  charms: {
     title: 'CHARMS & UPGRADES',
     text: 'Charms fill the progression bar. When it is full the game pauses and you choose one of three upgrades. Collect the three charms.',
     hint: 'GREEN CHARM = 1  ·  RED = 2  ·  GOLD = 4',
   },
-  {
-    title: 'COINS & SHOP',
-    text: 'Coins buy weapons, ammo and upgrades in the Shop. Press B or tap SHOP, then buy the Field Ammo Crate.',
-    hint: 'B  =  SHOP  ·  BUY: FIELD AMMO CRATE (85)',
-    hintTouch: 'TAP SHOP  ·  BUY: FIELD AMMO CRATE (85)',
-  },
-  {
+  danger: {
     title: 'DANGER LEVEL',
     text: 'The city grows more dangerous the longer you survive. The meter at the top always shows the current threat. It rises from BEGINNER to NIGHTMARE.',
     hint: 'DANGER RISES WITH TIME  ·  STAY MOBILE',
   },
-];
+};
 
 const safePos = (game: Game, x: number, y: number) => ({ x: clamp(x, 70, game.world.w - 70), y: clamp(y, 70, game.world.h - 70) });
 
@@ -91,27 +136,37 @@ export const startTutorialStep = (game: Game, step: number) => {
   const tut = game.tutorial;
   const run = game.run;
   if (!tut || !run) return;
-  tut.step = clamp(step, 0, TUTORIAL_TOTAL - 1);
+  tut.step = clamp(step, 0, tut.plan.length - 1);
   tut.stepTime = 0;
   tut.transition = 0;
   tut.beacon.active = false;
   const p = game.player;
-  const info = TXT[tut.step];
-  game.ui.showTutorial({ step: tut.step, total: TUTORIAL_TOTAL, title: info.title, text: info.text, hint: info.hint, hintTouch: info.hintTouch });
+  const id = tut.plan[tut.step];
+  const info = TXT[id];
+  game.ui.showTutorial({ step: tut.step, total: tut.plan.length, title: info.title, text: info.text, hint: info.hint, hintTouch: info.hintTouch });
 
-  if (tut.step === 0) {
+  if (id === 'move') {
     const b = safePos(game, p.x + 220, p.y);
     tut.beacon = { x: b.x, y: b.y, active: true, label: 'MOVE HERE' };
     tut.dangerOverride = 0.03;
     game.difficulty.overrideFill = 0.03;
     game.difficulty.overrideLabel = 'BEGINNER';
-  } else if (tut.step === 1) {
+  } else if (id === 'fire') {
     game.addFloat(p.x, p.y - 48, 'INFECTED INBOUND', '#ffb56b', 14);
     const baseX = p.x + 255;
     spawnTutorialWalker(game, baseX + 20, p.y + 30);
     spawnTutorialWalker(game, baseX + 70, p.y - 46);
     spawnTutorialWalker(game, baseX + 10, p.y + 108);
-  } else if (tut.step === 2) {
+    tut.coinsDropped = 0;
+    tut.coinsCollected = 0;
+    tut.coinsValue = 0;
+  } else if (id === 'shop') {
+    tut.flags.shop = false;
+    // Guarantee the price even if the survivor missed a coin, so the training shop never traps them.
+    if (game.profile.coins < TUTORIAL_STARTER_COST) game.profile.coins = TUTORIAL_STARTER_COST;
+    game.ui.toast('Training shop: buy the Starter Pistol to continue.', 'info', 'shop');
+    game.openShopInRun();
+  } else if (id === 'reload') {
     // Leave a few rounds so a manual reload is clearly needed before firing.
     switchGun(game, 'primary', false);
     run.reloadQueue = null;
@@ -122,7 +177,7 @@ export const startTutorialStep = (game: Game, step: number) => {
     run.primary.mag = Math.max(1, Math.min(run.primary.mag, 3));
     run.primary.reserve = Math.max(run.primary.reserve, Math.min(24, run.primary.maxReserve));
     tut.flags.sawReload = false;
-  } else if (tut.step === 3) {
+  } else if (id === 'supplies') {
     run.health = Math.min(run.health, Math.round(run.maxHealth * 0.65));
     run.primary.reserve = Math.min(run.primary.reserve, 10);
     run.secondary.reserve = Math.min(run.secondary.reserve, Math.round(run.secondary.maxReserve * 0.3));
@@ -131,7 +186,7 @@ export const startTutorialStep = (game: Game, step: number) => {
     spawnPickupAt(game, 'ammo', a.x, a.y, 1, false, 999);
     spawnPickupAt(game, 'health', h.x, h.y, 1, false, 999);
     tut.beacon = { x: p.x, y: p.y - 86, active: false, label: '' };
-  } else if (tut.step === 4) {
+  } else if (id === 'charms') {
     run.charmProgress = 0;
     run.charmGoal = 3;
     run.charmLevel = 0;
@@ -142,15 +197,7 @@ export const startTutorialStep = (game: Game, step: number) => {
       const pk = spawnPickupAt(game, 'charm_green', pos.x, pos.y, 1, false, 999);
       pk.vx = 0; pk.vy = 0;
     }
-  } else if (tut.step === 5) {
-    if (game.profile.coins < 90) game.profile.coins = 150;
-    // Make sure the crate has something to restore.
-    run.primary.reserve = Math.min(run.primary.reserve, 12);
-    run.secondary.reserve = Math.min(run.secondary.reserve, 14);
-    run.utility.charges = Math.min(run.utility.charges, Math.max(1, run.utility.maxCharges));
-    tut.flags.shop = false;
-    game.ui.toast('Open the Shop with B, then buy the Field Ammo Crate.', 'info', 'shop');
-  } else if (tut.step === 6) {
+  } else if (id === 'danger') {
     tut.dangerOverride = 0.05;
     game.difficulty.overrideFill = 0.05;
     game.difficulty.overrideLabel = 'BEGINNER';
@@ -164,7 +211,7 @@ const finishStep = (game: Game) => {
   const tut = game.tutorial!;
   if (tut.finished) return;
   game.audio.play('upgrade_pick');
-  if (tut.step >= TUTORIAL_TOTAL - 1) {
+  if (tut.step >= tut.plan.length - 1) {
     tut.finished = true;
     game.finishTutorial();
     return;
@@ -172,18 +219,31 @@ const finishStep = (game: Game) => {
   tut.transition = 0.45;
 };
 
-export const onTutorialEnemyKilled = (game: Game, id: number) => {
-  void game; void id;
+export const onTutorialEnemyKilled = (game: Game, e: Enemy) => {
+  const tut = game.tutorial;
+  if (!tut || tutorialStepId(game) !== 'fire') return;
+  // Each training walker drops part of the Starter Pistol price as coin pickups to walk over.
+  TUTORIAL_COIN_VALUES.forEach((val, i) => {
+    const pk = spawnPickupAt(game, 'coin', e.x + (i - 1) * 14, e.y + 6, val, true, 999);
+    pk.vx = (i - 1) * 45 + rand(-18, 18);
+    pk.vy = rand(20, 70);
+    tut.coinsDropped++;
+  });
 };
 
-export const onTutorialPickup = (game: Game, kind: string) => {
+export const onTutorialPickup = (game: Game, kind: string, value = 0) => {
   const tut = game.tutorial;
   if (!tut) return;
-  if (tut.step === 3) {
+  const id = tutorialStepId(game);
+  if (id === 'fire' && kind === 'coin') {
+    tut.coinsCollected++;
+    tut.coinsValue += value;
+  }
+  if (id === 'supplies') {
     if (kind === 'ammo') tut.flags.ammo = true;
     if (kind === 'health') tut.flags.health = true;
   }
-  if (tut.step === 4 && kind.startsWith('charm')) tut.stepTime = Math.max(tut.stepTime, 0.2);
+  if (id === 'charms' && kind.startsWith('charm')) tut.stepTime = Math.max(tut.stepTime, 0.2);
 };
 
 export const onTutorialUpgradeSelected = (game: Game) => {
@@ -196,7 +256,7 @@ export const onTutorialUpgradeSelected = (game: Game) => {
 export const onTutorialPurchase = (game: Game, itemId: string) => {
   const tut = game.tutorial;
   if (!tut) return;
-  if (tut.step === 5 && itemId === 'supply:ammo_crate') {
+  if (tutorialStepId(game) === 'shop' && itemId === 'weapon:starter_pistol') {
     tut.flags.shop = true;
     game.ui.toast('Objective complete. Close the shop to continue.', 'good', 'check');
   }
@@ -213,25 +273,28 @@ export const updateTutorial = (game: Game, dt: number) => {
     return;
   }
   tut.stepTime += dt;
-  const step = tut.step;
-  if (step === 0) {
+  const id = tutorialStepId(game);
+  if (id === 'move') {
     if (tut.stepTime > 0.2 && dist(p.x, p.y, tut.beacon.x, tut.beacon.y) < 46) finishStep(game);
-  } else if (step === 1) {
+  } else if (id === 'fire') {
     const alive = game.enemies.some((e) => tut.spawnedIds.includes(e.id) && !e.dead);
-    if (!alive && tut.stepTime > 0.8) finishStep(game);
-  } else if (step === 2) {
+    const allCoins = tut.coinsDropped > 0 && tut.coinsCollected >= tut.coinsDropped;
+    if (!alive && allCoins && tut.stepTime > 0.6) finishStep(game);
+    // Safety net: never lock the tutorial if a coin is somehow missed.
+    else if (!alive && tut.stepTime > 25) finishStep(game);
+  } else if (id === 'shop') {
+    if (tut.flags.shop && game.state === 'playing') finishStep(game);
+  } else if (id === 'reload') {
     if (run.primary.reloading || run.secondary.reloading) tut.flags.sawReload = true;
     if (tut.flags.sawReload && !run.primary.reloading && !run.secondary.reloading && tut.stepTime > 0.6) finishStep(game);
     // If the player bypasses the reload and empties the magazine, the auto-reload still teaches it.
     if (run.primary.reserve <= 0) run.primary.reserve = Math.min(20, run.primary.maxReserve);
-  } else if (step === 3) {
+  } else if (id === 'supplies') {
     if (tut.flags.ammo && tut.flags.health) finishStep(game);
-  } else if (step === 4) {
+  } else if (id === 'charms') {
     // Upgrade selection pauses the game and is handled by the upgrade UI.
     if (tut.flags.upgrade) finishStep(game);
-  } else if (step === 5) {
-    if (tut.flags.shop && game.state === 'playing') finishStep(game);
-  } else if (step === 6) {
+  } else if (id === 'danger') {
     const t = tut.stepTime;
     const fill = clamp(0.05 + t * 0.04, 0.05, 0.42);
     game.difficulty.overrideFill = fill;
@@ -240,6 +303,3 @@ export const updateTutorial = (game: Game, dt: number) => {
   }
 };
 
-export const tutorialStepTitle = () => TXT.map((t) => t.title);
-export const tutorialStepCount = () => TXT.length;
-export const randomTutorialFlavor = () => rand(0, 1);

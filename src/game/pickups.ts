@@ -35,6 +35,7 @@ export const DROP_CONFIG = {
   healthPickupFraction: 0.25,
   coinLife: 46,
   charmLife: 52,
+  headLife: 60,
   supplyLife: 50,
   magnetRadius: 150,
   /** Coins and charms drift toward the survivor from farther away so ranged kills still reward the player. */
@@ -46,17 +47,21 @@ export const DROP_CONFIG = {
   healthChance: {
     walker: 0.025, runner: 0.02, spitter: 0.035, brute: 0.085, screamer: 0.035, elite: 0.16, egg: 0, boss: 1,
   } as Record<string, number>,
+  /** Chance that a dead infected drops a zombie head. The Research Scientist trades them for weapon phases. */
+  headChance: {
+    walker: 0.07, runner: 0.07, spitter: 0.12, brute: 0.30, screamer: 0.12, elite: 0.50, egg: 0, boss: 1,
+  } as Record<string, number>,
 };
 
 const charmValueOf = (kind: PickupKind) => (kind === 'charm_green' ? CHARM_POINTS.green : kind === 'charm_red' ? CHARM_POINTS.red : CHARM_POINTS.gold);
 
 export const spawnPickupAt = (game: Game, kind: PickupKind, x: number, y: number, value: number, scatter = true, lifeOverride?: number) => {
-  const lifetime = lifeOverride ?? (kind === 'coin' ? DROP_CONFIG.coinLife : kind.startsWith('charm') ? DROP_CONFIG.charmLife : DROP_CONFIG.supplyLife);
+  const lifetime = lifeOverride ?? (kind === 'coin' ? DROP_CONFIG.coinLife : kind === 'head' ? DROP_CONFIG.headLife : kind.startsWith('charm') ? DROP_CONFIG.charmLife : DROP_CONFIG.supplyLife);
   const a = rand(0, TAU);
   const sp = scatter ? rand(30, 110) : 0;
   const textual =
     kind === 'coin' ? `+${value} COIN${value > 1 ? 'S' : ''}` :
-    kind === 'ammo' ? 'AMMO' : kind === 'health' ? 'MEDKIT' :
+    kind === 'ammo' ? 'AMMO' : kind === 'health' ? 'MEDKIT' : kind === 'head' ? 'ZOMBIE HEAD' :
     kind === 'charm_green' ? 'GREEN CHARM' : kind === 'charm_red' ? 'RED CHARM' : 'GOLDEN CHARM';
   const pick: Pickup = {
     id: game.nextId(), kind, x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, value, age: 0, lifetime, magnet: false,
@@ -106,6 +111,12 @@ export const spawnDrops = (game: Game, e: Enemy, headshot: boolean) => {
     const pk = spawnPickupAt(game, 'health', e.x + rand(-8, 8), e.y + rand(-8, 8), 1);
     pk.vx += Math.cos(toward) * 70; pk.vy += Math.sin(toward) * 70;
   }
+  // Zombie heads: rare loot for the Research Scientist in the shop.
+  const headChance = (DROP_CONFIG.headChance[e.kind] ?? 0) * scale;
+  if (Math.random() < headChance) {
+    const pk = spawnPickupAt(game, 'head', e.x + rand(-10, 10), e.y + rand(-10, 10), 1);
+    pk.vx += Math.cos(toward) * 90; pk.vy += Math.sin(toward) * 90;
+  }
   void headshot;
 };
 
@@ -130,12 +141,19 @@ export const spawnBossRewards = (game: Game, e: Enemy) => {
     const pk = spawnPickupAt(game, 'coin', x + Math.cos(a) * 26, y + Math.sin(a) * 26, Math.max(1, val), false);
     pk.vx = Math.cos(a) * 190; pk.vy = Math.sin(a) * 190;
   }
+  // Guaranteed zombie heads: bosses always carry research material.
+  const heads = 3 + Math.min(2, e.boss?.cycle ?? 0);
+  for (let i = 0; i < heads; i++) {
+    const a = (i / heads) * TAU + rand(-0.4, 0.4);
+    const pk = spawnPickupAt(game, 'head', x + Math.cos(a) * 30, y + Math.sin(a) * 30, 1, false);
+    pk.vx = Math.cos(a) * 160; pk.vy = Math.sin(a) * 160;
+  }
   // Guaranteed supply cache: ammo + medkit
   const ammo = spawnPickupAt(game, 'ammo', x - 26, y + 18, 1, false);
   ammo.vx = -90; ammo.vy = 60;
   const heal = spawnPickupAt(game, 'health', x + 28, y + 16, 1, false);
   heal.vx = 90; heal.vy = 60;
-  return { coins: totalCoins, charms };
+  return { coins: totalCoins, charms, heads };
 };
 
 const canCollect = (game: Game, pk: Pickup): boolean => {
@@ -144,6 +162,8 @@ const canCollect = (game: Game, pk: Pickup): boolean => {
   if (pk.kind === 'ammo') return run.primary.reserve < run.primary.maxReserve || run.secondary.reserve < run.secondary.maxReserve;
   return true;
 };
+
+// (tutorial coins are collected by walking over them; see updatePickups)
 
 const collect = (game: Game, pk: Pickup) => {
   const run = game.run!;
@@ -155,6 +175,16 @@ const collect = (game: Game, pk: Pickup) => {
       game.audio.play('coin');
       game.addFloat(p.x + rand(-10, 10), p.y - 36, `+${pk.value}`, '#ffd76a', 13, false);
       game.spawnBurst(p.x, p.y - 4, 3, '#ffd76a', 80, 0.3, 'spark');
+      if (run.mode === 'tutorial') game.onTutorialPickup('coin', pk.value);
+      break;
+    }
+    case 'head': {
+      run.addHeads(pk.value);
+      game.markDirty();
+      game.audio.play('charm');
+      game.addFloat(p.x + rand(-10, 10), p.y - 46, `+${pk.value} ZOMBIE HEAD${pk.value > 1 ? 'S' : ''}`, '#a8ff7a', 14, true);
+      game.spawnBurst(p.x, p.y - 6, 10, '#a8ff7a', 140, 0.45, 'spark');
+      if (run.mode === 'tutorial') game.onTutorialPickup('head');
       break;
     }
     case 'charm_green':
@@ -231,7 +261,7 @@ export const updatePickups = (game: Game, dt: number) => {
     const dx = p.x - pk.x;
     const dy = p.y - pk.y;
     const d = Math.hypot(dx, dy) || 1;
-    const isLoot = pk.kind === 'coin' || pk.kind.startsWith('charm');
+    const isLoot = pk.kind === 'coin' || pk.kind === 'head' || pk.kind.startsWith('charm');
     const magnetR = isLoot ? DROP_CONFIG.magnetRadius : DROP_CONFIG.magnetRadius * 0.82;
     const driftR = isLoot ? DROP_CONFIG.lootDriftRadius : DROP_CONFIG.supplyDriftRadius;
     // Tutorial pickups stay put: the player learns by walking over them.
@@ -337,6 +367,46 @@ const drawPickup = (ctx: CanvasRenderingContext2D, pk: Pickup, time: number) => 
     ctx.fillStyle = '#83540f';
     ctx.font = '800 10px "Barlow Condensed", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillText('M', 0, 0.5);
+    ctx.restore();
+  } else if (pk.kind === 'head') {
+    // Zombie head: a small green head with dark eyes and a stitched jaw. Valuable to the Research Scientist.
+    const bob = Math.sin(time * 3.1 + pk.seed) * 1.6;
+    drawGlow(ctx, 'head-glow', x, y, 36, () => {
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 36);
+      g.addColorStop(0, 'rgba(150,255,110,0.36)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+      return g;
+    }, 0.8 + 0.2 * Math.sin(time * 4 + pk.seed));
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath(); ctx.ellipse(x + 2, y + 10, 11, 4, 0, 0, TAU); ctx.fill();
+    ctx.save();
+    ctx.translate(x, y + bob);
+    ctx.rotate(Math.sin(time * 1.6 + pk.seed) * 0.16);
+    // skull shape
+    ctx.fillStyle = cachedGradient(ctx, 'head-body', () => {
+      const g = ctx.createLinearGradient(-10, -12, 10, 12);
+      g.addColorStop(0, '#d6f5b8'); g.addColorStop(0.5, '#8fce72'); g.addColorStop(1, '#4d7d3c');
+      return g;
+    });
+    ctx.beginPath();
+    ctx.moveTo(-10, -1);
+    ctx.bezierCurveTo(-10, -12, 10, -12, 10, -1);
+    ctx.bezierCurveTo(10, 4, 6, 5, 5.5, 9);
+    ctx.lineTo(-5.5, 9);
+    ctx.bezierCurveTo(-6, 5, -10, 4, -10, -1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#254a1f'; ctx.lineWidth = 1.6; ctx.stroke();
+    // eyes and nose
+    ctx.fillStyle = '#10240f';
+    ctx.beginPath(); ctx.ellipse(-4.2, -2.4, 2.6, 3, 0.2, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(4.2, -2.4, 2.6, 3, -0.2, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(0, 0.4); ctx.lineTo(-1.6, 2.8); ctx.lineTo(1.6, 2.8); ctx.closePath(); ctx.fill();
+    // jaw stitches
+    ctx.strokeStyle = '#2c5524'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(-4.5, 5.6); ctx.lineTo(4.5, 5.6); ctx.moveTo(-2.6, 4.2); ctx.lineTo(-2.6, 7.4); ctx.moveTo(0, 4.2); ctx.lineTo(0, 7.4); ctx.moveTo(2.6, 4.2); ctx.lineTo(2.6, 7.4); ctx.stroke();
+    // highlight
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.ellipse(-4.6, -7, 3.4, 1.7, -0.5, 0, TAU); ctx.fill();
     ctx.restore();
   } else if (pk.kind.startsWith('charm')) {
     drawCharm(ctx, pk, x, y, time);

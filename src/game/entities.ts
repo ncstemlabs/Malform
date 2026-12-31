@@ -144,7 +144,7 @@ export interface EnemyProjectile {
   trail: { x: number; y: number; a: number }[];
 }
 
-export type PickupKind = 'coin' | 'ammo' | 'health' | 'charm_green' | 'charm_red' | 'charm_gold';
+export type PickupKind = 'coin' | 'ammo' | 'health' | 'head' | 'charm_green' | 'charm_red' | 'charm_gold';
 
 export interface Pickup {
   id: number;

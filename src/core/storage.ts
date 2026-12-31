@@ -1,5 +1,5 @@
 import type { BossId, SlotKey } from './types';
-import { WEAPONS, STARTER_WEAPONS } from '../data/weapons';
+import { WEAPONS, STARTER_WEAPONS, normalizePhase } from '../data/weapons';
 import { CHARMS, DEFAULT_CHARM, STARTER_CHARMS } from '../data/charms';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
@@ -26,6 +26,7 @@ export interface Stats {
   totalKills: number;
   totalCoinsEarned: number;
   totalCharms: number;
+  totalHeadsEarned: number;
   bossesDefeated: number;
   bossKills: Record<BossId, number>;
   headshots: number;
@@ -35,7 +36,11 @@ export interface Stats {
 export interface Profile {
   version: number;
   coins: number;
+  /** Zombie heads brought to the Research Scientist in the shop. */
+  zombieHeads: number;
   unlockedWeapons: string[];
+  /** Weapon phase (mastery) per weapon id, 1 to 3. Missing entries are phase 1. */
+  weaponPhases: Record<string, number>;
   loadout: Record<SlotKey, string>;
   headshotTraining: number;
   tutorialComplete: boolean;
@@ -70,6 +75,7 @@ const defaultStats = (): Stats => ({
   totalKills: 0,
   totalCoinsEarned: 0,
   totalCharms: 0,
+  totalHeadsEarned: 0,
   bossesDefeated: 0,
   bossKills: { colossus: 0, stalker: 0, broodmother: 0, abomination: 0, origin: 0 },
   headshots: 0,
@@ -79,7 +85,9 @@ const defaultStats = (): Stats => ({
 export const createDefaultProfile = (): Profile => ({
   version: 1,
   coins: 0,
+  zombieHeads: 0,
   unlockedWeapons: [...STARTER_WEAPONS],
+  weaponPhases: {},
   loadout: { primary: 'starter_pistol', secondary: 'backup_handgun', melee: 'knife', utility: 'grenade' },
   headshotTraining: 0,
   tutorialComplete: false,
@@ -103,13 +111,21 @@ export const loadProfile = (): Profile => {
       loadout: { ...base.loadout, ...(parsed.loadout ?? {}) },
     };
     p.coins = Math.max(0, Number.isFinite(p.coins) ? Math.floor(p.coins) : 0);
+    p.zombieHeads = Math.max(0, Number.isFinite(p.zombieHeads) ? Math.floor(p.zombieHeads) : 0);
     p.headshotTraining = Math.max(0, Math.min(TRAINING_MAX_RANK, Math.floor(p.headshotTraining || 0)));
     if (!GRAPHICS_PRESETS.includes(p.settings.graphics)) p.settings.graphics = 'high';
     if (!TOUCH_MODES.includes(p.settings.touchControls)) p.settings.touchControls = 'auto';
     p.settings.compactHud = Boolean(p.settings.compactHud);
     p.unlockedWeapons = Array.from(new Set([...STARTER_WEAPONS, ...(Array.isArray(parsed.unlockedWeapons) ? parsed.unlockedWeapons : [])])).filter(
-      (id) => !!WEAPONS[id],
+      (id) => !!WEAPONS[id] && !WEAPONS[id].tutorialOnly,
     );
+    const rawPhases = parsed.weaponPhases && typeof parsed.weaponPhases === 'object' ? parsed.weaponPhases : {};
+    p.weaponPhases = {};
+    for (const [id, value] of Object.entries(rawPhases)) {
+      if (!WEAPONS[id] || WEAPONS[id].tutorialOnly) continue;
+      const phase = Math.floor(Number(value));
+      if (phase > 1) p.weaponPhases[id] = normalizePhase(phase);
+    }
     p.unlockedCharms = Array.from(new Set([...STARTER_CHARMS, ...(Array.isArray(parsed.unlockedCharms) ? parsed.unlockedCharms : [])])).filter(
       (id) => !!CHARMS[id],
     );
@@ -151,6 +167,7 @@ export const clearProfile = () => {
   }
 };
 
-export const trainingCost = (rank: number) => Math.round(180 * Math.pow(1.55, Math.max(0, rank)) / 10) * 10;
+export const trainingCost = (rank: number) => Math.round(280 * Math.pow(1.55, Math.max(0, rank)) / 10) * 10;
+export const weaponPhase = (p: Profile, id: string) => normalizePhase(p.weaponPhases?.[id] ?? 1);
 export const baseHeadshotChance = (p: Profile) =>
   Math.min(MAX_HEADSHOT_CHANCE, BASE_HEADSHOT_CHANCE + p.headshotTraining * TRAINING_STEP);

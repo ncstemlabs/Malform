@@ -1,14 +1,14 @@
 import { clamp, dist, formatTime, pickWeighted, rand, randInt, TAU } from '../core/utils';
-import { baseHeadshotChance, clearProfile, createDefaultProfile, hasStoredProfile, loadProfile, saveProfile, trainingCost } from '../core/storage';
+import { baseHeadshotChance, clearProfile, createDefaultProfile, hasStoredProfile, loadProfile, saveProfile, trainingCost, weaponPhase } from '../core/storage';
 import type { GraphicsQuality, Profile } from '../core/storage';
 import type { BossId, EnemyKind, GameState, SlotKey, WeatherKind } from '../core/types';
-import { WEAPONS, buildGunRuntime, buildMeleeRuntime, buildUtilityRuntime, createBaseStats } from '../data/weapons';
+import { WEAPONS, buildGunRuntime, buildMeleeRuntime, buildUtilityRuntime, createBaseStats, normalizePhase, phaseUpgradeCost, phaseBonusText } from '../data/weapons';
 import type { CombatStats, GunRuntime } from '../data/weapons';
 import { CHARMS } from '../data/charms';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
 import { UPGRADES_BY_ID, rarityWeights, rollUpgradeCards } from '../data/upgrades';
 import type { UpgradeCard } from '../data/upgrades';
-import { getShopItem, getShopView } from '../data/shop';
+import { getShopItem, getShopView, getResearchView } from '../data/shop';
 import { buildWorld, districtAt, type WorldData } from '../world/world';
 import { createWorldCanvas, drawWorldBase } from '../world/renderer';
 import { renderLighting, type DynamicLight } from '../world/lighting';
@@ -19,7 +19,7 @@ import { WeatherSystem } from '../systems/weather';
 import { DifficultySystem, bossEntryAt } from '../systems/difficulty';
 import { FlowField } from '../systems/pathfinding';
 import { UI } from '../ui/UI';
-import { RunState, charmGoalForLevel } from './run';
+import { RunState } from './run';
 import type { SummaryUpgrade } from './run';
 import { createPlayer, drawPlayer, updatePlayer } from './player';
 import type { PlayerState } from './player';
@@ -35,7 +35,8 @@ import {
   spawnCrosshairFx, spawnExplosionFx, spawnShockwave, addArc, addTelegraph, addSlashFx, collectDynamicLights, spawnParticle,
 } from './worldfx';
 import {
-  createTutorialState, startTutorialStep, updateTutorial, onTutorialPickup, onTutorialUpgradeSelected, onTutorialPurchase,
+  createTutorialState, startTutorialStep, updateTutorial, onTutorialPickup, onTutorialUpgradeSelected, onTutorialPurchase, onTutorialEnemyKilled,
+  tutorialStepId, TUTORIAL_STARTER_COST, isTrainingShopStep, clawbackTutorialCoins,
 } from './tutorial';
 import type { TutorialState } from './tutorial';
 import type {
@@ -49,6 +50,7 @@ export interface RunSummary {
   kills: number;
   headshots: number;
   coinsEarned: number;
+  headsEarned: number;
   charmsCollected: number;
   bossesDefeated: BossId[];
   bossNames: string[];
@@ -400,10 +402,11 @@ export class Game {
 
   startTutorial() {
     if (this.run && this.run.mode === 'normal') this.finalizeRun(false);
-    if (this.profile.coins < 150) this.profile.coins = 150;
+    // Returning survivors already know the shop; they skip that step but still train with the Noob Pistol.
+    const returning = this.profile.stats.runs > 0;
     this.run = new RunState(this.profile, 'tutorial');
     this.resetGameplay();
-    this.tutorial = createTutorialState();
+    this.tutorial = createTutorialState(returning);
     this.state = 'playing';
     this.audio.unlock();
     this.resetInput();
@@ -416,6 +419,7 @@ export class Game {
   }
 
   skipTutorial() {
+    clawbackTutorialCoins(this);
     this.profile.tutorialComplete = true;
     this.tutorial = null;
     this.run = null;
@@ -425,6 +429,7 @@ export class Game {
 
   finishTutorial() {
     if (this.run?.mode === 'tutorial') {
+      clawbackTutorialCoins(this);
       this.profile.tutorialComplete = true;
       this.saveNow();
     }
@@ -522,6 +527,8 @@ export class Game {
   openShopInRun() {
     if (this.state !== 'playing' && this.state !== 'paused') return;
     if (!this.run) return;
+    // In training, the shop only opens for the mandatory Starter Pistol step.
+    if (this.run.mode === 'tutorial' && !isTrainingShopStep(this)) return;
     this.state = 'shop';
     this.shopReturn = 'run';
     this.resetInput();
@@ -538,6 +545,12 @@ export class Game {
 
   closeShop() {
     if (this.state !== 'shop') return;
+    // Training shop: the survivor must buy the Starter Pistol before leaving.
+    if (isTrainingShopStep(this)) {
+      this.audio.play('error');
+      this.ui.toast('Buy the Starter Pistol to finish training.', 'warn', 'lock');
+      return;
+    }
     this.resetInput();
     this.saveNow();
     if (this.shopReturn === 'menu') {
@@ -569,7 +582,7 @@ export class Game {
 
   equipFromLoadout(slot: SlotKey, weaponId: string) {
     const def = WEAPONS[weaponId];
-    if (!def || def.slot !== slot) return;
+    if (!def || def.tutorialOnly || def.slot !== slot) return;
     if (!this.profile.unlockedWeapons.includes(weaponId)) return;
     this.profile.loadout[slot] = weaponId;
     this.saveNow();
@@ -627,19 +640,71 @@ export class Game {
     this.profile.settings = keepSettings;
     this.saveNow();
     this.ui.applySettings();
-    // A reset is a fresh first launch: replay the interactive tutorial.
-    this.startTutorial();
+    // A reset is a fresh first launch. The tutorial stays optional on the main menu.
+    this.enterMenu();
+  }
+
+  /** Research Scientist: spend coins and zombie heads to raise one weapon to its next phase. */
+  upgradeWeaponPhase(weaponId: string): boolean {
+    const def = WEAPONS[weaponId];
+    if (!def || def.tutorialOnly || !this.profile.unlockedWeapons.includes(weaponId)) return false;
+    const phase = weaponPhase(this.profile, weaponId);
+    const cost = phaseUpgradeCost(def, phase);
+    if (!cost) {
+      this.audio.play('error');
+      return false;
+    }
+    if (this.profile.coins < cost.coins || this.profile.zombieHeads < cost.heads) {
+      this.audio.play('error');
+      this.ui.toast(getResearchView(def, this.profile).reason || 'Not enough research materials.', 'warn');
+      return false;
+    }
+    this.profile.coins -= cost.coins;
+    this.profile.zombieHeads -= cost.heads;
+    this.profile.weaponPhases[weaponId] = normalizePhase(cost.target);
+    if (this.run && (this.run.mode === 'normal' || this.run.mode === 'tutorial')) this.run.recompute(false);
+    this.dirty = true;
+    this.saveNow();
+    this.audio.unlock();
+    this.audio.play('upgrade_pick');
+    this.ui.toast(`${def.name} advanced to Phase ${cost.target} — ${phaseBonusText(def, cost.target)}.`, 'good', 'research');
+    if (weaponId === 'crossbow' && phase < 2 && cost.target >= 2) {
+      this.ui.toast('Research note: the Longwatch Sniper is now available in PRIMARY.', 'gold', 'sniper');
+    }
+    this.ui.showShop(this.state === 'shop' && this.shopReturn === 'run');
+    return true;
   }
 
   buyShopItem(id: string): boolean {
+    const run = this.run;
+    // Training shop: the only purchase is the Starter Pistol, and it cannot be skipped.
+    // Checked before getShopItem() because the Starter Pistol is not part of the normal shop catalog.
+    if (run && this.tutorial && isTrainingShopStep(this)) {
+      if (id !== 'weapon:starter_pistol') {
+        this.audio.play('error');
+        this.ui.toast('Training objective: buy the Starter Pistol first.', 'warn');
+        return false;
+      }
+      if (this.profile.coins < TUTORIAL_STARTER_COST) {
+        this.audio.play('error');
+        this.ui.toast(`Need ${TUTORIAL_STARTER_COST - this.profile.coins} more coins for the Starter Pistol.`, 'warn');
+        return false;
+      }
+      this.profile.coins -= TUTORIAL_STARTER_COST;
+      if (!this.profile.unlockedWeapons.includes('starter_pistol')) this.profile.unlockedWeapons.push('starter_pistol');
+      this.profile.loadout.primary = 'starter_pistol';
+      run.equipWeapon('starter_pistol');
+      this.audio.unlock();
+      this.audio.play('upgrade_pick');
+      onTutorialPurchase(this, id);
+      this.dirty = true;
+      this.saveNow();
+      this.ui.toast('Starter Pistol equipped. The Noob Pistol is retired for good.', 'good', 'check');
+      this.ui.showShop(true);
+      return true;
+    }
     const item = getShopItem(id);
     if (!item) return false;
-    // Tutorial step 5 must end with the Field Ammo Crate purchase; nothing else may spend the stipend.
-    if (this.run && this.run.mode === 'tutorial' && this.tutorial && this.tutorial.step === 5 && !this.tutorial.flags.shop && id !== 'supply:ammo_crate') {
-      this.audio.play('error');
-      this.ui.toast('Training objective: buy the Field Ammo Crate first.', 'warn');
-      return false;
-    }
     const inRunShop = this.state === 'shop' && this.shopReturn === 'run';
     const view = getShopView(item, this.profile, this.run, inRunShop);
     if (view.disabled) {
@@ -649,14 +714,13 @@ export class Game {
     }
     this.profile.coins -= view.price;
     this.audio.unlock();
-    const run = this.run;
     const activeRun = inRunShop && run && (run.mode === 'normal' || run.mode === 'tutorial');
     if (item.weaponId) {
       const def = WEAPONS[item.weaponId];
       if (!this.profile.unlockedWeapons.includes(item.weaponId)) this.profile.unlockedWeapons.push(item.weaponId);
       this.profile.loadout[def.slot] = item.weaponId;
       this.audio.play('upgrade_pick');
-      if (inRunShop && run && run.mode === 'normal') {
+      if (inRunShop && run && (run.mode === 'normal' || run.mode === 'tutorial')) {
         run.equipWeapon(item.weaponId);
         this.ui.toast(`${def.name} delivered and equipped in your ${def.slot} slot.`, 'good', 'check');
       } else {
@@ -770,7 +834,7 @@ export class Game {
     this.audio.play('upgrade_pick');
     this.addFloat(this.player.x, this.player.y - 50, card.name.toUpperCase(), '#ffe38a', 15, true);
     this.spawnBurst(this.player.x, this.player.y, 14, '#ffe38a', 160, 0.6, 'spark');
-    if (run.mode === 'tutorial' && this.tutorial && this.tutorial.step === 4) {
+    if (run.mode === 'tutorial' && this.tutorial && tutorialStepId(this) === 'charms') {
       this.state = 'playing';
       this.resetInput();
       this.ui.hideOverlay();
@@ -798,7 +862,7 @@ export class Game {
     this.runFinalized = true;
     if (!run) {
       const empty: RunSummary = {
-        mode: 'normal', time: 0, kills: 0, headshots: 0, coinsEarned: 0, charmsCollected: 0, bossesDefeated: [], bossNames: [],
+        mode: 'normal', time: 0, kills: 0, headshots: 0, coinsEarned: 0, headsEarned: 0, charmsCollected: 0, bossesDefeated: [], bossNames: [],
         upgrades: [], newBest: false, bestTime: this.profile.stats.bestTime, damageDealt: 0, damageTaken: 0, level: 0, survivedTutorial: false,
       };
       this.summary = empty;
@@ -806,6 +870,7 @@ export class Game {
     }
     const bosses = run.bossKills.slice();
     const isTutorial = run.mode === 'tutorial';
+    if (isTutorial) clawbackTutorialCoins(this);
     let newBest = false;
     if (!isTutorial) {
       const st = this.profile.stats;
@@ -814,6 +879,7 @@ export class Game {
       if (run.elapsed > st.bestTime) { st.bestTime = run.elapsed; newBest = true; }
       st.totalKills += run.kills;
       st.totalCoinsEarned += run.coinsEarned;
+      st.totalHeadsEarned += run.headsEarned;
       st.totalCharms += Math.floor(run.charmsCollected);
       st.bossesDefeated += bosses.length;
       for (const b of bosses) st.bossKills[b] = (st.bossKills[b] ?? 0) + 1;
@@ -826,6 +892,7 @@ export class Game {
       kills: run.kills,
       headshots: run.headshots,
       coinsEarned: run.coinsEarned,
+      headsEarned: run.headsEarned,
       charmsCollected: Math.floor(run.charmsCollected),
       bossesDefeated: bosses,
       bossNames: bosses.map((b) => BOSS_DEFS[b].name),
@@ -862,15 +929,16 @@ export class Game {
     const run = this.run;
     if (!run) return;
     if (run.mode === 'tutorial') {
-      // Tutorial kills are evaluated by checking remaining spawned enemies.
+      // Tutorial kills drop the coins needed for the Starter Pistol; progress is tracked in tutorial.ts.
       this.spawnBurst(e.x, e.y, 4, '#ffe38a', 100, 0.3, 'spark');
+      onTutorialEnemyKilled(this, e);
       return;
     }
-    // Kill streak: chained kills pay bonus coins every 5 in a row.
+    // Kill streak: chained kills pay a small bonus every 5 in a row. The bonus is capped so it cannot inflate the bank.
     this.streak++;
     this.streakTimer = 3.2;
     if (this.streak % 5 === 0) {
-      const bonus = this.streak;
+      const bonus = Math.min(25, 5 + Math.floor(this.streak / 5));
       this.profile.coins += bonus;
       run.coinsEarned += bonus;
       this.addFloat(this.player.x, this.player.y - 68, `KILL STREAK ×${this.streak}   +${bonus} COINS`, '#ffd76a', 18, true);
@@ -918,8 +986,8 @@ export class Game {
     this.addShake(3);
   }
 
-  onTutorialPickup(kind: string) {
-    onTutorialPickup(this, kind);
+  onTutorialPickup(kind: string, value = 0) {
+    onTutorialPickup(this, kind, value);
   }
 
   onBossPhase(e: Enemy, phase: number) {

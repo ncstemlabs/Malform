@@ -1,20 +1,24 @@
 import { clamp, escapeHtml, formatTime } from '../core/utils';
-import { SLOT_KEYS, SLOT_LABELS, WEAPON_LIST, WEAPONS, weaponRarityColor, createBaseStats } from '../data/weapons';
+import {
+  SLOT_LABELS, WEAPON_LIST, WEAPONS, weaponRarityColor, createBaseStats, phaseMult, phaseLabel, requirementText, WEAPON_PHASE_MAX,
+} from '../data/weapons';
 import type { WeaponDef } from '../data/weapons';
-import { RARITIES, UPGRADES_BY_ID, rarityWeights } from '../data/upgrades';
+import { RARITIES, rarityWeights } from '../data/upgrades';
 import type { UpgradeCard } from '../data/upgrades';
-import { SHOP_CATEGORIES, SHOP_ITEMS, getShopView } from '../data/shop';
-import type { ShopCategory } from '../data/shop';
+import { SHOP_CATEGORIES, SHOP_ITEMS, getShopView, getResearchView, RESEARCH_WEAPONS } from '../data/shop';
+import type { ShopCategory, ShopItem } from '../data/shop';
+import type { RunState } from '../game/run';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
 import { CHARMS, CHARM_LIST } from '../data/charms';
 import type { CharmDef } from '../data/charms';
-import { trainingCost, TRAINING_MAX_RANK, baseHeadshotChance, MAX_HEADSHOT_CHANCE, GRAPHICS_PRESETS, TOUCH_MODES } from '../core/storage';
+import { TRAINING_MAX_RANK, baseHeadshotChance, MAX_HEADSHOT_CHANCE, GRAPHICS_PRESETS, TOUCH_MODES, weaponPhase } from '../core/storage';
 import type { GraphicsQuality, Profile, TouchMode } from '../core/storage';
-import type { BossId, Rarity, SlotKey, WeatherKind } from '../core/types';
+import type { Rarity, SlotKey, WeatherKind } from '../core/types';
 import { WEATHER_DEFS } from '../systems/weather';
 import { bossEntryAt } from '../systems/difficulty';
 import { districtAt } from '../world/world';
 import type { Game, RunSummary } from '../game/Game';
+import { TUTORIAL_STARTER_COST } from '../game/tutorial';
 import { icon, hydrateIcons } from './icons';
 
 interface TutorialInfo {
@@ -32,32 +36,43 @@ const WEATHER_ICON: Record<string, string> = {
 
 const fmt = (n: number) => Math.round(n).toLocaleString('en-US');
 
-const statBars = (def: WeaponDef): { label: string; pct: number; value: string }[] => {
+const statBars = (def: WeaponDef, phase = 1): { label: string; pct: number; value: string }[] => {
+  const pm = phaseMult(phase);
   if (def.slot === 'primary' || def.slot === 'secondary') {
+    const damage = def.damage * pm.damage;
+    const fireRate = def.fireRate * pm.fireRate;
+    const mag = Math.max(1, Math.round((def.mag ?? 0) * pm.mag));
+    const reserve = Math.max(0, Math.round((def.reserve ?? 0) * pm.reserve));
+    const reload = (def.reloadTime ?? 0) * pm.reload;
     return [
-      { label: 'DAMAGE', pct: clamp((def.damage * (def.projectiles ?? 1)) / 170, 0.06, 1), value: `${def.damage}${(def.projectiles ?? 1) > 1 ? ` × ${def.projectiles}` : ''}` },
-      { label: 'FIRE RATE', pct: clamp(def.fireRate / (def.burst ? 4 : 18), 0.06, 1), value: `${def.fireRate.toFixed(1)}/s${def.burst ? ` · ${def.burst}-RD BURST` : ''}` },
-      { label: 'MAGAZINE', pct: clamp((def.mag ?? 0) / 100, 0.05, 1), value: `${def.mag} rounds` },
-      { label: 'RESERVE', pct: clamp((def.reserve ?? 0) / 300, 0.05, 1), value: `${def.reserve} rounds` },
-      { label: 'RANGE', pct: clamp(def.range / 820, 0.05, 1), value: `${Math.round(def.range)}` },
-      { label: 'RELOAD SPEED', pct: clamp(1 - (def.reloadTime ?? 1) / 4, 0.05, 1), value: `${(def.reloadTime ?? 0).toFixed(2)}s` },
+      { label: 'DAMAGE', pct: clamp((damage * (def.projectiles ?? 1)) / 170, 0.06, 1), value: `${Math.round(damage)}${(def.projectiles ?? 1) > 1 ? ` × ${def.projectiles}` : ''}` },
+      { label: 'FIRE RATE', pct: clamp(fireRate / (def.burst ? 4 : 18), 0.06, 1), value: `${fireRate.toFixed(1)}/s${def.burst ? ` · ${def.burst}-RD BURST` : ''}` },
+      { label: 'MAGAZINE', pct: clamp(mag / 100, 0.05, 1), value: `${mag} rounds` },
+      { label: 'RESERVE', pct: clamp(reserve / 300, 0.05, 1), value: `${reserve} rounds` },
+      { label: 'RANGE', pct: clamp(def.range / 1100, 0.05, 1), value: `${Math.round(def.range)}` },
+      { label: 'RELOAD SPEED', pct: clamp(1 - reload / 4, 0.05, 1), value: `${reload.toFixed(2)}s` },
       { label: 'CONTROL', pct: clamp(1 - (def.spread ?? 0) / 14, 0.08, 1), value: `${(def.spread ?? 0).toFixed(1)}° spread` },
     ];
   }
   if (def.slot === 'melee') {
+    const damage = def.damage * pm.damage;
+    const cooldown = (def.cooldown ?? 0.5) * pm.reload;
+    const charges = (def.charges ?? 8) + pm.chargeBonus;
     return [
-      { label: 'DAMAGE', pct: clamp(def.damage / 180, 0.05, 1), value: `${def.damage}` },
+      { label: 'DAMAGE', pct: clamp(damage / 180, 0.05, 1), value: `${Math.round(damage)}` },
       { label: 'REACH', pct: clamp((def.reach ?? 90) / 130, 0.05, 1), value: `${def.reach}` },
       { label: 'ARC', pct: clamp((def.arc ?? 110) / 170, 0.05, 1), value: `${def.arc}°` },
-      { label: 'SWING SPEED', pct: clamp(1 / (def.cooldown ?? 0.5) / 2.2, 0.08, 1), value: `${(def.cooldown ?? 0).toFixed(2)}s` },
-      { label: 'CHARGES', pct: clamp((def.charges ?? 8) / 12, 0.05, 1), value: `${def.charges} swings` },
+      { label: 'SWING SPEED', pct: clamp(1 / Math.max(0.05, cooldown) / 2.2, 0.08, 1), value: `${cooldown.toFixed(2)}s` },
+      { label: 'CHARGES', pct: clamp(charges / 12, 0.05, 1), value: `${charges} swings` },
       { label: 'RECHARGE', pct: clamp(1 - (def.chargeRegen ?? 3.4) / 6 + 0.25, 0.08, 1), value: `1 charge / ${def.chargeRegen}s` },
       { label: 'STAGGER', pct: clamp(def.knockback / 260, 0.05, 1), value: `${def.knockback}` },
     ];
   }
+  const power = def.damage * pm.damage;
+  const charges = (def.charges ?? 2) + pm.chargeBonus;
   return [
-    { label: 'POTENCY', pct: clamp(def.damage / 150, 0.08, 1), value: def.utilityKind === 'medkit' ? `${def.damage} HP` : def.utilityKind === 'drone' ? `${def.damage} dmg` : `${def.damage} dmg` },
-    { label: 'CHARGES', pct: clamp((def.charges ?? 2) / 3, 0.08, 1), value: `${def.charges} per run` },
+    { label: 'POTENCY', pct: clamp(power / 150, 0.08, 1), value: def.utilityKind === 'medkit' ? `${Math.round(power)} HP` : `${Math.round(power)} dmg` },
+    { label: 'CHARGES', pct: clamp(charges / 5, 0.08, 1), value: `${charges} per run` },
     { label: 'THROW RANGE', pct: clamp((def.range || 60) / 440, 0.08, 1), value: def.range ? `${def.range}` : 'Self' },
     { label: 'USE DELAY', pct: clamp(1 - (def.useCooldown ?? 1) / 2, 0.08, 1), value: `${(def.useCooldown ?? 1).toFixed(1)}s` },
   ];
@@ -100,7 +115,7 @@ export class UI {
   private minimapTimer = 0;
   private lastDistrict = '';
   private loadoutTab: SlotKey | 'charm' = 'primary';
-  private shopCategory: ShopCategory = 'armory';
+  private shopCategory: ShopCategory = 'primary';
   private shopInRun = false;
   private resetConfirm = false;
   private announceTimer: number | null = null;
@@ -122,7 +137,7 @@ export class UI {
     const ids = [
       'hud-hp-fill', 'hud-hp-text', 'hud-weather-icon', 'hud-weather-label', 'hud-weather-blurb', 'hud-adrenaline', 'danger-root', 'danger-label',
       'danger-fill', 'danger-pct', 'boss-wrap', 'boss-title-tag', 'boss-phase', 'boss-name', 'boss-fill', 'boss-segs', 'boss-ability', 'boss-intro-bars',
-      'hud-timer', 'hud-coins', 'hud-kills', 'btn-shop', 'btn-pause', 'hud-next-boss', 'charm-row', 'charm-text', 'charm-level', 'charm-fill',
+      'hud-timer', 'hud-coins', 'hud-heads', 'hud-kills', 'btn-shop', 'btn-pause', 'hud-next-boss', 'charm-row', 'charm-text', 'charm-level', 'charm-fill',
       'slot-chips', 'wc-icon', 'wc-slot', 'wc-name', 'wc-tags', 'wc-mag', 'wc-reserve', 'wc-reload', 'wc-reload-fill', 'wc-reload-text',
       'minimap', 'minimap-district', 'hud-br', 'tutorial-panel', 'tut-step', 'tut-title', 'tut-text', 'tut-hint', 'tut-dots', 'tut-skip',
       'announce', 'announce-kicker', 'announce-title', 'announce-sub',
@@ -200,14 +215,14 @@ export class UI {
     this.setOverlay(
       `<div class="screen title-screen">
         <div class="title-top">
-          <span class="title-topline"><span class="live-dot"></span> OUTBREAK DAY 19 <i></i> FALLEN CITY QUARANTINE</span>
+          <span class="title-topline"><span class="live-dot"></span> FALLEN CITY QUARANTINE</span>
           <button class="title-settings" type="button" data-action="title-settings">${icon('settings')} SETTINGS</button>
         </div>
         <div class="title-center">
           <span class="title-kicker">TOP-DOWN SURVIVAL SHOOTER</span>
           <h1 class="title-logo">MAL<span>FORM</span></h1>
           <div class="title-sub"><i></i><b>THE FALLEN CITY</b><i></i></div>
-          <p class="title-tag">The city is lost. The only way out is through.</p>
+          <p class="title-tag">You are the last survivor. Kill as many infected as you can to save humanity.</p>
           <button class="title-start" type="button" data-action="title-start">
             <span class="ts-play">${icon('play')}</span>
             <span class="ts-copy"><b>TAP TO START</b><small>OR PRESS ENTER</small></span>
@@ -224,7 +239,7 @@ export class UI {
             <div><span>ELIMINATIONS</span><b>${fmt(st.totalKills)}</b></div>
             <div><span>BOSSES SLAIN</span><b>${fmt(st.bossesDefeated)}</b></div>
           </div>
-          <div class="title-ver">BUILD 1.1.0 <i></i> KEYBOARD · MOUSE · TOUCH <i></i> ${this.game.touch?.isTouchDevice ? 'TOUCH CONTROLS READY' : 'LOCAL PROFILE SAVED'}</div>
+          <div class="title-ver">BUILD 1.2.0 <i></i> KEYBOARD · MOUSE · TOUCH <i></i> ${this.game.touch?.isTouchDevice ? 'TOUCH CONTROLS READY' : 'LOCAL PROFILE SAVED'}</div>
         </div>
       </div>`,
       'title',
@@ -241,24 +256,25 @@ export class UI {
     this.setOverlay(
       `<div class="screen menu-screen">
         <div class="menu-left">
-          <div class="menu-topline"><span class="live-dot"></span> <b>OUTBREAK DAY 19</b> <i class="mt-extra"></i> <span class="mt-extra">FALLEN CITY QUARANTINE</span> <i class="mt-extra"></i> <span class="mt-extra">SIGNAL WEAK</span></div>
+          <div class="menu-topline"><span class="live-dot"></span> <b>FALLEN CITY QUARANTINE</b> <i class="mt-extra"></i> <span class="mt-extra">SIGNAL WEAK</span> <i class="mt-extra"></i> <span class="mt-extra">LAST SURVIVOR: RAVEN-07</span></div>
           <div class="brand-block">
             <div class="brand-slash"></div>
             <div class="brand-kicker">TOP-DOWN SURVIVAL SHOOTER</div>
             <h1 class="brand">MAL<span>FORM</span></h1>
             <div class="brand-sub"><b>THE FALLEN CITY</b><i></i>WORLD 01</div>
-            <p class="brand-tag">The city is lost. The only way out is through.</p>
+            <p class="brand-tag">You are the last survivor. Kill as many infected as you can to save humanity.</p>
           </div>
-          ${newSurvivor ? `<div class="menu-newbie"><i>${icon('info')}</i><span><b>NEW SURVIVOR</b> — START TRAINING TO LEARN THE CONTROLS</span></div>` : ''}
+          ${newSurvivor ? `<div class="menu-newbie"><i>${icon('info')}</i><span><b>NEW SURVIVOR</b> — THE TUTORIAL IS OPTIONAL. OPEN IT BELOW WHEN YOU WANT TO LEARN.</span></div>` : ''}
           <nav class="menu-nav">
             <button class="menu-btn primary" type="button" data-action="play">
               <span class="mb-ico">${icon('play')}</span>
-              <span class="mb-copy"><b>${newSurvivor ? 'START TRAINING' : 'PLAY'}</b><small>${newSurvivor ? 'INTERACTIVE BOOT CAMP — 7 SHORT STEPS' : 'DEPLOY INTO THE FALLEN CITY'}</small></span>
+              <span class="mb-copy"><b>PLAY</b><small>DEPLOY INTO THE FALLEN CITY</small></span>
               <span class="mb-arrow">${icon('arrow')}</span>
             </button>
             <div class="menu-grid">
+              <button class="menu-btn menu-wide" type="button" data-action="tutorial"><span class="mb-ico">${icon('crosshair')}</span><span class="mb-copy"><b>TUTORIAL</b><small>${newSurvivor ? 'OPTIONAL BOOT CAMP — LEARN THE CONTROLS' : 'REPLAY THE TRAINING SIMULATION'}</small></span></button>
               <button class="menu-btn" type="button" data-action="loadout"><span class="mb-ico">${icon('loadout')}</span><span class="mb-copy"><b>LOADOUT</b><small>4 EQUIPMENT SLOTS</small></span></button>
-              <button class="menu-btn" type="button" data-action="shop"><span class="mb-ico">${icon('shop')}</span><span class="mb-copy"><b>SHOP</b><small>ARMORY &amp; TRAINING</small></span></button>
+              <button class="menu-btn" type="button" data-action="shop"><span class="mb-ico">${icon('shop')}</span><span class="mb-copy"><b>SHOP</b><small>ARMORY · RESEARCH</small></span></button>
               <button class="menu-btn" type="button" data-action="stats"><span class="mb-ico">${icon('stats')}</span><span class="mb-copy"><b>STATISTICS</b><small>SURVIVOR RECORD</small></span></button>
               <button class="menu-btn" type="button" data-action="settings"><span class="mb-ico">${icon('settings')}</span><span class="mb-copy"><b>SETTINGS</b><small>AUDIO · VIDEO · TUTORIAL</small></span></button>
             </div>
@@ -270,7 +286,7 @@ export class UI {
               <div><span>ELIMINATIONS</span><b>${fmt(st.totalKills)}</b></div>
               <div><span>BOSSES SLAIN</span><b>${fmt(st.bossesDefeated)}</b></div>
             </div>
-            <div class="menu-note">AUTO-AIM COMBAT <i></i> LIMITED AMMUNITION <i></i> 6 ENEMY TYPES <i></i> 5 BOSSES <i></i> WEATHER EVENTS <i></i> KEYBOARD + TOUCH</div>
+            <div class="menu-note">AUTO-AIM COMBAT <i></i> LIMITED AMMUNITION <i></i> 6 ENEMY TYPES <i></i> 5 BOSSES <i></i> WEAPON PHASES <i></i> KEYBOARD + TOUCH</div>
           </div>
         </div>
         <div class="menu-right">
@@ -279,7 +295,7 @@ export class UI {
             <div class="menu-chip"><i>${icon('weatherStorm')}</i><div><b>LIVING WEATHER</b><span>Rain-slick streets, lightning storms, rolling fog and overcast nights.</span></div></div>
             <div class="menu-chip"><i>${icon('skull')}</i><div><b>FIVE UNIQUE BOSSES</b><span>Colossus, Stalker, Broodmother, Abomination and The Origin.</span></div></div>
           </div>
-          <div class="menu-version">MALFORM <i></i> BUILD 1.1.0 <i></i> LOCAL PROFILE SAVED</div>
+          <div class="menu-version">MALFORM <i></i> BUILD 1.2.0 <i></i> LOCAL PROFILE SAVED</div>
         </div>
       </div>`,
       'menu',
@@ -309,29 +325,35 @@ export class UI {
       this.setOverlay(this.charmLoadoutHtml(p, tabsHtml, charm), 'loadout');
       return;
     }
-    const list = WEAPON_LIST.filter((w) => w.slot === tab);
+    const list = WEAPON_LIST.filter((w) => w.slot === tab && !w.tutorialOnly);
     const selectedId = p.loadout[tab];
     const selected = WEAPONS[selectedId] ?? list[0];
+    const selectedOwned = p.unlockedWeapons.includes(selected.id);
+    const selectedPhase = weaponPhase(p, selected.id);
     const cardsHtml = list.map((w) => {
       const owned = p.unlockedWeapons.includes(w.id);
       const isEq = equipped[tab] === w.id;
       const rc = weaponRarityColor(w.rarity);
+      const phase = weaponPhase(p, w.id);
       return `<article class="ld-card ${isEq ? 'equipped' : ''} ${owned ? '' : 'locked'}" style="--rc:${rc}">
         <div class="ld-card-top">
           <span class="ld-rarity" style="color:${rc}">${w.rarity.toUpperCase()}</span>
-          ${isEq ? '<span class="ld-eq-tag">EQUIPPED</span>' : owned ? '<span class="ld-owned-tag">OWNED</span>' : `<span class="ld-price">${icon('coin')} ${fmt(w.price)}</span>`}
+          ${isEq ? '<span class="ld-eq-tag">EQUIPPED</span>' : owned ? `<span class="ld-owned-tag">PHASE ${phase} / ${WEAPON_PHASE_MAX}</span>` : `<span class="ld-price">${icon('coin')} ${fmt(w.price)}</span>`}
         </div>
         <div class="ld-card-icon">${icon(w.icon)}</div>
         <div class="ld-card-name">${escapeHtml(w.name)}</div>
         <div class="ld-card-code">${escapeHtml(w.codename)}</div>
         <p class="ld-card-tag">${escapeHtml(w.tagline)}</p>
+        ${!owned && w.requires ? `<div class="ld-card-req">${icon('lock')} ${escapeHtml(requirementText(w))}</div>` : ''}
         ${owned
           ? `<button class="btn sm ${isEq ? 'ghost' : 'primary'}" type="button" data-action="equip" data-slot="${tab}" data-id="${w.id}" ${isEq ? 'disabled' : ''}>${isEq ? 'EQUIPPED' : 'EQUIP'}</button>`
-          : `<button class="btn sm ghost" type="button" data-action="goto-shop">${icon('shop')} UNLOCK IN SHOP</button>`}
+          : `<button class="btn sm ghost" type="button" data-action="goto-shop" data-cat="${tab}">${icon('shop')} UNLOCK IN SHOP</button>`}
       </article>`;
     }).join('');
-    const bars = statBars(selected).map((b) => `<div class="stat-bar"><div class="sb-head"><span>${b.label}</span><b>${b.value}</b></div><div class="sb-track"><i style="width:${Math.round(b.pct * 100)}%"></i></div></div>`).join('');
-    const mech = mechanicsFor(selected).map((m) => `<li>${escapeHtml(m)}</li>`).join('');
+    const bars = statBars(selected, selectedPhase).map((b) => `<div class="stat-bar"><div class="sb-head"><span>${b.label}</span><b>${b.value}</b></div><div class="sb-track"><i style="width:${Math.round(b.pct * 100)}%"></i></div></div>`).join('');
+    const mechList = mechanicsFor(selected);
+    if (selectedOwned) mechList.push(`${phaseLabel(selectedPhase)}. Raise weapon phases at the Research Scientist in the Shop with coins and zombie heads.`);
+    const mech = mechList.map((m) => `<li>${escapeHtml(m)}</li>`).join('');
     const rc = weaponRarityColor(selected.rarity);
     this.setOverlay(
       `<div class="screen pane-screen">
@@ -345,7 +367,7 @@ export class UI {
             <div class="ld-detail-art">
               <div class="ld-detail-rays"></div>
               <div class="ld-detail-ico">${icon(selected.icon)}</div>
-              <span class="ld-detail-rarity" style="color:${rc}">${selected.rarity.toUpperCase()} · ${SLOT_LABELS[tab]}</span>
+              <span class="ld-detail-rarity" style="color:${rc}">${selected.rarity.toUpperCase()} · ${SLOT_LABELS[tab]}${selectedOwned ? ` · ${phaseLabel(selectedPhase)}` : ''}</span>
             </div>
             <div class="ld-detail-name">${escapeHtml(selected.name)}</div>
             <div class="ld-detail-code">${escapeHtml(selected.codename)}</div>
@@ -418,27 +440,26 @@ export class UI {
 
   showShop(inRun: boolean) {
     this.shopInRun = inRun;
-    if (!inRun && (this.shopCategory === 'supply' || this.shopCategory === 'relics')) this.shopCategory = 'armory';
     const g = this.game;
     const p = g.profile;
     const run = inRun ? g.run : null;
-    // Tutorial step 5: the only purchase offered is the required Field Ammo Crate, so the stipend cannot be wasted.
-    const tutorialBuyStep = !!(run && run.mode === 'tutorial' && g.tutorial && g.tutorial.step === 5 && !g.tutorial.flags.shop);
-    if (tutorialBuyStep) this.shopCategory = 'supply';
-    let cats = SHOP_CATEGORIES.filter((c) => inRun || c.id === 'armory' || c.id === 'training');
-    if (tutorialBuyStep) cats = cats.filter((c) => c.id === 'supply');
+    // Training shop: one item only, the Starter Pistol. The survivor must buy it to continue.
+    if (run && run.mode === 'tutorial') {
+      this.showTrainingShop(inRun);
+      return;
+    }
+    const cats = SHOP_CATEGORIES.filter((c) => inRun || (c.id !== 'supply' && c.id !== 'relics'));
+    if (!cats.some((c) => c.id === this.shopCategory)) this.shopCategory = 'primary';
     const activeCat = cats.find((c) => c.id === this.shopCategory) ?? cats[0];
-    let items = SHOP_ITEMS.filter((i) => i.category === activeCat.id);
-    if (tutorialBuyStep) items = items.filter((i) => i.id === 'supply:ammo_crate');
-    const catsHtml = cats.map((c) => {
-      const count = SHOP_ITEMS.filter((i) => i.category === c.id).length;
-      const ico = c.id === 'armory' ? 'loadout' : c.id === 'training' ? 'crosshair' : c.id === 'supply' ? 'ammo' : 'charm';
-      return `<button class="shop-tab ${c.id === activeCat.id ? 'active' : ''}" type="button" data-action="shop-cat" data-cat="${c.id}">
-        <span class="st-ico">${icon(ico)}</span><span class="st-copy"><b>${c.label}</b><small>${c.blurb}</small></span><em>${count}</em>
-      </button>`;
-    }).join('');
+    const catCount = (id: ShopCategory) =>
+      id === 'research'
+        ? RESEARCH_WEAPONS.filter((w) => p.unlockedWeapons.includes(w.id)).length
+        : SHOP_ITEMS.filter((i) => i.category === id).length;
+    const catsHtml = cats.map((c) => `<button class="shop-tab ${c.id === activeCat.id ? 'active' : ''}" type="button" data-action="shop-cat" data-cat="${c.id}">
+        <span class="st-ico">${icon(c.icon)}</span><span class="st-copy"><b>${c.label}</b><small>${c.blurb}</small></span><em>${catCount(c.id)}</em>
+      </button>`).join('');
     const oddsHtml = (() => {
-      if (run && inRun) {
+      if (run && inRun && this.shopCategory !== 'research' && this.shopCategory !== 'training') {
         const w = rarityWeights(run.modifiers);
         const rows = (Object.keys(RARITIES) as Rarity[]).map((r) => `<div class="odd-row" style="--rc:${RARITIES[r].color}"><span><i></i>${RARITIES[r].label}</span><b>${(w[r] * 100).toFixed(r === 'mythic' ? 2 : 1)}%</b></div>`).join('');
         return `<div class="side-card odds"><h4>RARITY ODDS</h4><p>Base weights tilted by your relics. Nothing is guaranteed.</p>${rows}
@@ -450,57 +471,173 @@ export class UI {
           <div class="big-stat small"><b>Rank ${p.headshotTraining} / ${TRAINING_MAX_RANK}</b><span>+3% per rank · cap ${Math.round(MAX_HEADSHOT_CHANCE * 100)}%</span></div>
           <p class="fine">Headshot chance and headshot damage multiplier are separate stats. Headshots currently deal ×${(createBaseStats().headshotDamageMult).toFixed(2)} damage.</p></div>`;
       }
-      return `<div class="side-card odds"><h4>HOW TO EARN COINS</h4><p>Every infected drops coins. Elites and bosses drop far more. Coins go straight to your bank.</p>
+      if (this.shopCategory === 'research') {
+        return `<div class="side-card odds"><h4>RESEARCH SCIENTIST</h4><p>Doctor Voss converts coins and zombie heads into weapon phases. Every weapon has three phases: Phase 1 is the base form, Phase 3 is the strongest.</p>
+          <div class="enemy-legend">
+            <div><span style="color:#a8ff7a">Zombie heads</span><b>RARE DROP</b><em>Every dead infected can drop one</em></div>
+            <div><span style="color:#ffd15a">Elites</span><b>50%</b><em>Half of all elites carry a head</em></div>
+            <div><span style="color:#ffbe3b">Bosses</span><b>3+</b><em>Every boss carries at least three</em></div>
+          </div>
+          <div class="odd-foot">Your heads: <b>${fmt(p.zombieHeads)}</b> · Bank: <b>${fmt(p.coins)}</b> coins</div></div>`;
+      }
+      return `<div class="side-card odds"><h4>HOW TO EARN COINS &amp; HEADS</h4><p>Every infected drops coins. Elites and bosses drop far more. Coins go straight to your bank.</p>
         <div class="enemy-legend">${(['walker', 'runner', 'spitter', 'brute', 'screamer', 'elite'] as const).map((k) => `<div><span style="color:${ENEMY_DEFS[k].color}">${ENEMY_DEFS[k].name}</span><b>${ENEMY_DEFS[k].coinMin}–${ENEMY_DEFS[k].coinMax}</b><em>${ENEMY_DEFS[k].xpLabel}</em></div>`).join('')}</div>
-        <p class="fine">Weapons unlocked here stay forever. Open the Shop during a run (B) or after death to buy run supplies and relics.</p></div>`;
+        <p class="fine">Zombie heads drop rarely. Take them to the Research Scientist to raise weapon phases. Weapons unlocked here stay forever.</p></div>`;
     })();
-    const cardsHtml = items.map((item) => {
-      const view = getShopView(item, p, run, inRun);
-      const isSupply = item.category === 'supply';
-      const isRelic = item.category === 'relics';
-      const isTraining = item.category === 'training';
-      const accent = isRelic ? '#ffcf6b' : isSupply ? '#6fdcff' : isTraining ? '#ff9d6b' : item.weaponId ? weaponRarityColor(WEAPONS[item.weaponId].rarity) : '#c8d0d8';
-      const shortOnCoins = view.disabled && view.reason === 'Not enough coins';
-      const button = view.disabled
-        ? shortOnCoins
-          ? `<span class="buy-btn disabled" title="Not enough coins">${icon('coin')} ${fmt(view.price)} <span>SHORT</span></span>`
-          : `<span class="buy-btn disabled">${view.maxed ? 'MAXED' : view.owned && item.weaponId ? 'OWNED' : 'LOCKED'}</span>`
-        : `<button class="buy-btn" type="button" data-action="buy" data-id="${item.id}">${icon('coin')} ${fmt(view.price)} <span>${view.owned && item.weaponId ? 'OWNED' : 'BUY'}</span></button>`;
-      const reason = view.disabled && view.reason ? `<div class="shop-reason">${icon('info')} ${escapeHtml(view.reason)}</div>` : '';
-      const effect = view.effectNow ? `<div class="shop-effect">${view.effectNow}</div>` : '';
-      return `<article class="shop-card ${view.disabled ? 'disabled' : ''}" style="--ac:${accent}">
-        <div class="sc-top">
-          <div class="sc-ico">${icon(item.icon)}</div>
-          <div class="sc-tags">${item.tags.map((t) => `<span>${escapeHtml(t)}</span>`).join('')}</div>
-        </div>
-        <div class="sc-sub">${escapeHtml(item.subtitle)}</div>
-        <h3>${escapeHtml(item.name)}</h3>
-        <p class="sc-desc">${escapeHtml(item.description)}</p>
-        ${effect}
-        ${reason}
-        <div class="sc-foot">
-          <span class="sc-level">${escapeHtml(view.levelText)}</span>
-          ${button}
-        </div>
-      </article>`;
-    }).join('');
+    let mainHtml = '';
+    if (activeCat.id === 'research') {
+      mainHtml = this.researchHtml(p);
+    } else {
+      const items = SHOP_ITEMS.filter((i) => i.category === activeCat.id);
+      mainHtml = `<div class="shop-grid">${items.map((item) => this.shopCardHtml(item, p, run, inRun)).join('')}</div>`;
+    }
     this.setOverlay(
       `<div class="screen pane-screen shop-screen">
         <header class="pane-head">
           <div><span class="eyebrow">BLACK MARKET // ${inRun ? 'FIELD SUPPLY OPEN' : 'PERMANENT PROGRESS'}</span><h2>SHOP</h2></div>
-          <div class="pane-meta"><span class="bank-chip">${icon('coin')} <b>${fmt(p.coins)}</b> BANK</span><button class="btn ghost" type="button" data-action="close-shop">${icon('close')} ${inRun ? 'CLOSE' : 'BACK'} <kbd>${inRun ? 'B' : 'ESC'}</kbd></button></div>
+          <div class="pane-meta">
+            <span class="bank-chip">${icon('coin')} <b>${fmt(p.coins)}</b> COINS</span>
+            <span class="bank-chip head">${icon('head')} <b>${fmt(p.zombieHeads)}</b> ${p.zombieHeads === 1 ? 'HEAD' : 'HEADS'}</span>
+            <button class="btn ghost" type="button" data-action="close-shop">${icon('close')} ${inRun ? 'CLOSE' : 'BACK'} <kbd>${inRun ? 'B' : 'ESC'}</kbd></button>
+          </div>
         </header>
+        <div class="shop-tabs">${catsHtml}</div>
         <div class="shop-layout">
           <aside class="shop-side">
-            <div class="bank-card"><span class="cap">YOUR BANK</span><div class="bank-value">${icon('coin')} ${fmt(p.coins)}</div><p>Coins are shared across runs. Spend them on permanent unlocks or take supplies into the current run.</p>${inRun ? `<div class="run-purse">THIS RUN EARNED <b>+${fmt(run?.coinsEarned ?? 0)}</b></div>` : ''}</div>
-            <div class="shop-tabs">${catsHtml}</div>
+            <div class="bank-card"><span class="cap">YOUR BANK</span><div class="bank-value">${icon('coin')} ${fmt(p.coins)}</div><div class="bank-heads">${icon('head')} <b>${fmt(p.zombieHeads)}</b> ZOMBIE HEADS</div><p>Coins and heads are shared across runs. Spend them on permanent unlocks, weapon phases or supplies for the current run.</p>${inRun ? `<div class="run-purse">THIS RUN EARNED <b>+${fmt(run?.coinsEarned ?? 0)}</b>${(run?.headsEarned ?? 0) > 0 ? ` · <b>+${fmt(run?.headsEarned ?? 0)}</b> HEADS` : ''}</div>` : ''}</div>
             ${oddsHtml}
           </aside>
           <main class="shop-main">
             <div class="shop-cat-head"><div><span class="eyebrow">${inRun ? 'FIELD SHOP' : 'MAIN SHOP'}</span><h3>${activeCat.label}</h3></div><p>${activeCat.blurb}</p></div>
-            <div class="shop-grid">${cardsHtml}</div>
+            ${mainHtml}
           </main>
         </div>
+      </div>      `,
+      'shop',
+    );
+    // On narrow screens the tab strip scrolls sideways: keep the active tab in view after every re-render.
+    const tabs = document.querySelector('.shop-tabs') as HTMLElement | null;
+    const activeTab = tabs?.querySelector('.shop-tab.active') as HTMLElement | null;
+    if (tabs && activeTab && tabs.scrollWidth > tabs.clientWidth + 2) {
+      tabs.scrollLeft = Math.max(0, activeTab.offsetLeft - (tabs.clientWidth - activeTab.offsetWidth) / 2);
+    }
+  }
+
+  private shopCardHtml(item: ShopItem, p: Profile, run: RunState | null, inRun: boolean): string {
+    const view = getShopView(item, p, run, inRun);
+    const isRelic = item.category === 'relics';
+    const isSupply = item.category === 'supply';
+    const isTraining = item.category === 'training';
+    const accent = isRelic ? '#ffcf6b' : isSupply ? '#6fdcff' : isTraining ? '#ff9d6b' : item.weaponId ? weaponRarityColor(WEAPONS[item.weaponId].rarity) : '#c8d0d8';
+    const shortOnCoins = view.disabled && !view.requirement && view.reason.startsWith('Need ');
+    const owned = view.owned && !!item.weaponId;
+    const button = view.disabled
+      ? view.requirement
+        ? `<span class="buy-btn locked">${icon('lock')} LOCKED</span>`
+        : shortOnCoins
+          ? `<span class="buy-btn disabled">${icon('coin')} ${fmt(view.price)} <span>SHORT</span></span>`
+          : `<span class="buy-btn disabled">${view.maxed ? 'MAXED' : owned ? 'OWNED' : 'LOCKED'}</span>`
+      : `<button class="buy-btn" type="button" data-action="buy" data-id="${item.id}">${icon('coin')} ${fmt(view.price)} <span>${owned ? 'OWNED' : 'BUY'}</span></button>`;
+    const reason = view.disabled && view.reason && !view.requirement ? `<div class="shop-reason">${icon('info')} ${escapeHtml(view.reason)}</div>` : '';
+    const effect = view.effectNow ? `<div class="shop-effect">${escapeHtml(view.effectNow)}</div>` : '';
+    const req = view.requirement ? `<div class="shop-req">${icon('lock')} ${escapeHtml(view.requirement)}</div>` : '';
+    return `<article class="shop-card ${view.disabled ? 'disabled' : ''} ${owned ? 'owned' : ''}" style="--ac:${accent}">
+      <div class="sc-head">
+        <div class="sc-ico">${icon(item.icon)}</div>
+        <div class="sc-title">
+          <div class="sc-tags">${item.tags.map((t) => `<span>${escapeHtml(t)}</span>`).join('')}</div>
+          <h3>${escapeHtml(item.name)}</h3>
+          <div class="sc-sub">${escapeHtml(item.subtitle)}</div>
+        </div>
+      </div>
+      <p class="sc-desc">${escapeHtml(item.description)}</p>
+      ${req}${effect}${reason}
+      <div class="sc-foot">
+        <span class="sc-level">${escapeHtml(view.levelText)}</span>
+        ${button}
+      </div>
+    </article>`;
+  }
+
+  private researchHtml(p: Profile): string {
+    const owned = RESEARCH_WEAPONS.filter((w) => p.unlockedWeapons.includes(w.id));
+    const cards = owned.map((w) => {
+      const view = getResearchView(w, p);
+      const phase = view.phase;
+      const rc = weaponRarityColor(w.rarity);
+      const pips = Array.from({ length: WEAPON_PHASE_MAX }, (_, i) => `<i class="${i < phase ? 'on' : ''}"></i>`).join('');
+      const cost = view.cost ? `<div class="rc-cost"><span class="rc-coin">${icon('coin')} ${fmt(view.cost.coins)}</span><span class="rc-head">${icon('head')} ${fmt(view.cost.heads)}</span></div>` : '';
+      const action = view.maxed
+        ? `<span class="buy-btn disabled">MAX PHASE</span>`
+        : view.disabled
+          ? `<span class="buy-btn disabled">${icon('lock')} ${escapeHtml(view.reason)}</span>`
+          : `<button class="buy-btn" type="button" data-action="upgrade-phase" data-id="${w.id}">${icon('lightning')} UPGRADE TO PHASE ${phase + 1}</button>`;
+      const sniperHint = w.id === 'crossbow' && phase < 2
+        ? `<p class="rc-hint">${icon('sniper')} Phase 2 unlocks the Longwatch Sniper in PRIMARY.</p>`
+        : '';
+      return `<article class="research-card ${view.maxed ? 'maxed' : ''}" style="--ac:${rc}">
+        <div class="rc-top">
+          <div class="rc-ico">${icon(w.icon)}</div>
+          <div class="rc-title"><small>${SLOT_LABELS[w.slot]} · ${escapeHtml(w.codename)}</small><h4>${escapeHtml(w.name)}</h4></div>
+          <span class="rc-phase">${phaseLabel(phase)}</span>
+        </div>
+        <div class="phase-track">${pips}<span>${phase === 1 ? 'BASE FORM' : phase === 2 ? 'ENHANCED' : 'APEX FORM'}</span></div>
+        <p class="rc-next">${view.maxed ? escapeHtml(view.bonus) : `<b>Next phase:</b> ${escapeHtml(view.bonus)}`}</p>
+        ${sniperHint}
+        <div class="rc-foot">${cost}${action}</div>
+      </article>`;
+    }).join('');
+    return `<div class="research-intro">
+        <div class="research-ava">${icon('research')}</div>
+        <div class="research-copy">
+          <span class="eyebrow">RESEARCH SCIENTIST // DOCTOR VOSS</span>
+          <h3>WEAPON PHASE LAB</h3>
+          <p>Bring me zombie heads and coins. Every weapon has three phases: Phase 1 is where you start, Phase 3 is the strongest. I only work on weapons you already own. The Longwatch Sniper unlocks when the Warden Crossbow reaches Phase 2.</p>
+        </div>
+      </div>
+      <div class="research-grid">${cards}</div>`;
+  }
+
+  private showTrainingShop(inRun: boolean) {
+    const g = this.game;
+    const p = g.profile;
+    const tut = g.tutorial;
+    const bought = !!tut?.flags.shop;
+    const canAfford = p.coins >= TUTORIAL_STARTER_COST;
+    const button = bought
+      ? `<span class="buy-btn disabled">${icon('check')} OWNED</span>`
+      : canAfford
+        ? `<button class="buy-btn" type="button" data-action="buy" data-id="weapon:starter_pistol">${icon('coin')} ${fmt(TUTORIAL_STARTER_COST)} <span>BUY</span></button>`
+        : `<span class="buy-btn disabled">${icon('coin')} ${fmt(TUTORIAL_STARTER_COST)} <span>SHORT</span></span>`;
+    const banner = bought
+      ? `<div class="tut-shop-banner done"><i>${icon('check')}</i><div><b>STARTER PISTOL EQUIPPED</b><span>The Noob Pistol is retired for good. Close the shop to continue training.</span></div></div>`
+      : `<div class="tut-shop-banner"><i>${icon('info')}</i><div><b>TRAINING OBJECTIVE</b><span>Buy the Starter Pistol. It replaces the Noob Pistol for the rest of training and for every normal run. You cannot leave the shop until you buy it.</span></div></div>`;
+    const foot = bought
+      ? `<button class="btn primary" type="button" data-action="close-shop">${icon('check')} CLOSE SHOP &amp; CONTINUE <kbd>B</kbd></button>`
+      : `<div class="tut-shop-lock">${icon('lock')} ${canAfford ? 'Buy the Starter Pistol to leave the shop.' : `You need ${fmt(TUTORIAL_STARTER_COST - p.coins)} more coins. Kill the infected and walk over their coins.`}</div>`;
+    this.setOverlay(
+      `<div class="screen pane-screen shop-screen training-shop">
+        <header class="pane-head">
+          <div><span class="eyebrow">TRAINING // FIELD SHOP</span><h2>SHOP</h2></div>
+          <div class="pane-meta">
+            <span class="bank-chip">${icon('coin')} <b>${fmt(p.coins)}</b> COINS</span>
+            <button class="btn ghost" type="button" data-action="close-shop">${icon('close')} ${inRun ? 'CLOSE' : 'BACK'} <kbd>B</kbd></button>
+          </div>
+        </header>
+        ${banner}
+        <div class="training-shop-card" style="--ac:#c8d0d8">
+          <div class="sc-head">
+            <div class="sc-ico">${icon('pistol')}</div>
+            <div class="sc-title">
+              <div class="sc-tags"><span>PRIMARY</span><span>STARTER</span></div>
+              <h3>Starter Pistol</h3>
+              <div class="sc-sub">PRIMARY // M9 SERVICE</div>
+            </div>
+          </div>
+          <p class="sc-desc">A balanced service pistol. Accurate, dependable and always ready. It hits harder, holds more rounds and fires faster than the Noob Pistol.</p>
+          <div class="sc-foot"><span class="sc-level">${bought ? 'EQUIPPED IN YOUR PRIMARY SLOT' : 'TRAINING PRICE'}</span>${button}</div>
+        </div>
+        <div class="tut-shop-foot">${foot}</div>
       </div>`,
       'shop',
     );
@@ -519,6 +656,7 @@ export class UI {
       { label: 'HEADSHOTS', value: fmt(st.headshots), icon: 'nova', accent: '#ffd76a' },
       { label: 'BOSSES DEFEATED', value: fmt(st.bossesDefeated), icon: 'crown', accent: '#ffbe3b' },
       { label: 'COINS EARNED', value: fmt(st.totalCoinsEarned), icon: 'coin', accent: '#ffd15a' },
+      { label: 'ZOMBIE HEADS', value: fmt(st.totalHeadsEarned), icon: 'head', accent: '#a8ff7a' },
       { label: 'CHARMS COLLECTED', value: fmt(st.totalCharms), icon: 'charm', accent: '#72f0a6' },
       { label: 'UPGRADES INSTALLED', value: fmt(st.upgradesPicked), icon: 'lightning', accent: '#b98bff' },
     ];
@@ -624,7 +762,7 @@ export class UI {
             </div>
             <div class="settings-panel">
               <div class="section-title"><span class="eyebrow">TRAINING</span><h3>TUTORIAL</h3></div>
-              <p class="settings-p">Replay the interactive tutorial at any time. It starts a fresh training run and teaches movement, auto-fire, reloading, pickups, charms, upgrades, the shop and the danger meter.</p>
+              <p class="settings-p">Replay the interactive tutorial at any time. It starts a fresh training run with the weak Noob Pistol and teaches movement, auto-fire, coins, reloading, pickups, charms, upgrades and the danger level. New survivors also buy the Starter Pistol in the training shop.</p>
               <button class="btn primary" type="button" data-action="replay-tutorial">${icon('play')} REPLAY TUTORIAL</button>
               <div class="danger-zone">
                 <h4>DANGER ZONE</h4>
@@ -752,7 +890,8 @@ export class UI {
               <div><span>Damage dealt</span><b>${fmt(summary.damageDealt)}</b></div>
               <div><span>Damage taken</span><b>${fmt(summary.damageTaken)}</b></div>
               <div><span>Personal best</span><b>${summary.bestTime > 0 ? formatTime(summary.bestTime) : '--:--'}</b></div>
-              <div><span>Bank after run</span><b class="gold">${icon('coin')} ${fmt(profile.coins)}</b></div>
+              <div><span>Zombie heads found</span><b style="color:#a8ff7a">${fmt(summary.headsEarned)}</b></div>
+              <div><span>Bank after run</span><b class="gold">${icon('coin')} ${fmt(profile.coins)} · ${icon('head')} ${fmt(profile.zombieHeads)}</b></div>
             </div>
             <div class="sum-block"><h4>BOSSES DEFEATED</h4><div class="sum-bosses">${bossesHtml}</div></div>
             <div class="sum-block"><h4>UPGRADE LOADOUT</h4><div class="sum-ups">${upgradesHtml}</div></div>
@@ -949,10 +1088,13 @@ export class UI {
     switch (action) {
       case 'title-start': g.confirmTitle(); break;
       case 'title-settings': g.openSettings('title'); break;
-      case 'play':
-        if (!g.profile.tutorialComplete) g.startTutorial();
-        else g.startRun();
+      case 'play': g.startRun(); break;
+      case 'tutorial': g.startTutorial(); break;
+      case 'upgrade-phase': {
+        const id = btn.dataset.id;
+        if (id) g.upgradeWeaponPhase(id);
         break;
+      }
       case 'loadout': g.showScreen('loadout'); break;
       case 'shop': g.showScreen('shop'); break;
       case 'stats': g.showScreen('stats'); break;
@@ -987,7 +1129,7 @@ export class UI {
         break;
       }
       case 'goto-shop':
-        this.shopCategory = 'armory';
+        this.shopCategory = (btn.dataset.cat as ShopCategory) || 'primary';
         g.showScreen('shop');
         break;
       case 'shop-cat': {
@@ -1175,6 +1317,7 @@ export class UI {
     // Timer / coins / kills / next boss
     this.setText('hud-timer', formatTime(run.elapsed));
     this.setText('hud-coins', fmt(game.profile.coins));
+    this.setText('hud-heads', fmt(game.profile.zombieHeads));
     this.setText('hud-kills', fmt(run.kills));
     const nextEl = this.$['hud-next-boss'];
     if (nextEl) {
@@ -1353,7 +1496,7 @@ export class UI {
     // Pickups
     for (const pk of game.pickups) {
       if (pk.kind === 'coin') continue;
-      g.fillStyle = pk.kind === 'health' ? '#7af0b4' : pk.kind === 'ammo' ? '#ffd48a' : pk.kind === 'charm_gold' ? '#ffd24a' : pk.kind === 'charm_red' ? '#ff5e6a' : '#6cf09a';
+      g.fillStyle = pk.kind === 'health' ? '#7af0b4' : pk.kind === 'ammo' ? '#ffd48a' : pk.kind === 'head' ? '#a8ff7a' : pk.kind === 'charm_gold' ? '#ffd24a' : pk.kind === 'charm_red' ? '#ff5e6a' : '#6cf09a';
       g.beginPath(); g.arc(pk.x * sx, pk.y * sy, 1.8, 0, Math.PI * 2); g.fill();
     }
     // Enemies
