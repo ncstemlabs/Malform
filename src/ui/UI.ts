@@ -10,12 +10,15 @@ import type { ShopCategory, ShopItem } from '../data/shop';
 import type { RunState } from '../game/run';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
 import { CHARMS, CHARM_LIST } from '../data/charms';
+import { ULTIMATE_LIST, ULTIMATES } from '../data/ultimates';
+import { GLOBAL_LIST, GLOBAL_BY_ID, globalCost } from '../data/global';
+import { AVATAR_LIST, AVATARS, avatarOf } from '../data/avatars';
 import type { CharmDef } from '../data/charms';
 import { TRAINING_MAX_RANK, baseHeadshotChance, MAX_HEADSHOT_CHANCE, GRAPHICS_PRESETS, TOUCH_MODES, weaponPhase } from '../core/storage';
 import type { GraphicsQuality, Profile, TouchMode } from '../core/storage';
 import type { Rarity, SlotKey, WeatherKind } from '../core/types';
 import { WEATHER_DEFS } from '../systems/weather';
-import { bossEntryAt } from '../systems/difficulty';
+import { bossEntryAt, DANGER_FULL_AT, MAX_TIER_KILLS } from '../systems/difficulty';
 import { districtAt } from '../world/world';
 import type { Game, RunSummary } from '../game/Game';
 import { TUTORIAL_STARTER_COST } from '../game/tutorial';
@@ -99,7 +102,7 @@ const mechanicsFor = (def: WeaponDef): string[] => {
     if (def.utilityKind === 'molotov') out.push('Press E or RMB. Creates a burning pool for 5s: 26 damage/s, sets infected alight.');
     if (def.utilityKind === 'medkit') out.push('Press E. Instantly restores 45 health (scaled by healing upgrades). Cannot be used at full health.');
     if (def.utilityKind === 'shock_mine') out.push('Press E or RMB to place. Triggers when infected approach: 196 radius burst, 60 damage, 2.2s stun, 55% slow field.');
-    if (def.utilityKind === 'drone') out.push('Press E. Deploys a Watcher Drone for 14s that orbits you and fires at nearby infected (14 damage at 2.6 shots/s).');
+    if (def.utilityKind === 'drone') out.push('Press E. Deploys a Watcher Drone for 16s that orbits you, paints targets with a lock-on beam and fires (26 damage at 4.2 shots/s, 520 range).');
     out.push(`Charges: ${def.charges} · Use delay ${def.useCooldown}s · Refill with utility charges or a Full Resupply in the shop`);
   }
   return out;
@@ -114,7 +117,7 @@ export class UI {
   private minimapCtx: CanvasRenderingContext2D | null = null;
   private minimapTimer = 0;
   private lastDistrict = '';
-  private loadoutTab: SlotKey | 'charm' = 'primary';
+  private loadoutTab: SlotKey | 'charm' | 'avatar' = 'primary';
   private shopCategory: ShopCategory = 'primary';
   private shopInRun = false;
   private resetConfirm = false;
@@ -142,6 +145,7 @@ export class UI {
       'minimap', 'minimap-district', 'hud-br', 'tutorial-panel', 'tut-step', 'tut-title', 'tut-text', 'tut-hint', 'tut-dots', 'tut-skip',
       'announce', 'announce-kicker', 'announce-title', 'announce-sub',
       'weather-alert', 'wa-icon', 'wa-kicker', 'wa-title', 'wa-sub',
+      'killstreak', 'ks-count', 'ks-fill', 'ks-timer', 'ult-panel', 'ult-fill', 'ult-pct', 'ult-name', 'ult-state', 'ult-btn', 'hud-hardcore', 'wc-mode',
     ];
     for (const id of ids) {
       const el = document.getElementById(id);
@@ -154,6 +158,7 @@ export class UI {
     this.$['btn-shop']?.addEventListener('click', () => this.game.openShopInRun());
     this.$['btn-pause']?.addEventListener('click', () => this.game.pauseGame());
     this.$['tut-skip']?.addEventListener('click', () => this.game.skipTutorial());
+    this.$['ult-btn']?.addEventListener('click', () => this.game.useUltimate());
 
     this.overlay.addEventListener('click', (e) => this.onOverlayClick(e));
     this.overlay.addEventListener('input', (e) => this.onOverlayInput(e));
@@ -229,7 +234,7 @@ export class UI {
             <span class="ts-arrow">${icon('arrow')}</span>
           </button>
           <div class="title-feats">
-            <span>6 INFECTED TYPES</span><i></i><span>5 BOSSES</span><i></i><span>LIVING WEATHER</span><i></i><span>ENDLESS NIGHT</span>
+            <span>8 INFECTED TYPES</span><i></i><span>5 BOSSES</span><i></i><span>8 ULTIMATES</span><i></i><span>HARDCORE MODE</span>
           </div>
         </div>
         <div class="title-foot">
@@ -256,7 +261,7 @@ export class UI {
     this.setOverlay(
       `<div class="screen menu-screen">
         <div class="menu-left">
-          <div class="menu-topline"><span class="live-dot"></span> <b>FALLEN CITY QUARANTINE</b> <i class="mt-extra"></i> <span class="mt-extra">SIGNAL WEAK</span> <i class="mt-extra"></i> <span class="mt-extra">LAST SURVIVOR: RAVEN-07</span></div>
+          <div class="menu-topline"><span class="live-dot"></span> <b>FALLEN CITY QUARANTINE</b> <i class="mt-extra"></i> <span class="mt-extra">SIGNAL WEAK</span> <i class="mt-extra"></i> <span class="mt-extra">LAST SURVIVOR: ${escapeHtml(avatarOf(p.avatar).codename)}</span></div>
           <div class="brand-block">
             <div class="brand-slash"></div>
             <div class="brand-kicker">TOP-DOWN SURVIVAL SHOOTER</div>
@@ -286,7 +291,7 @@ export class UI {
               <div><span>ELIMINATIONS</span><b>${fmt(st.totalKills)}</b></div>
               <div><span>BOSSES SLAIN</span><b>${fmt(st.bossesDefeated)}</b></div>
             </div>
-            <div class="menu-note">AUTO-AIM COMBAT <i></i> LIMITED AMMUNITION <i></i> 6 ENEMY TYPES <i></i> 5 BOSSES <i></i> WEAPON PHASES <i></i> KEYBOARD + TOUCH</div>
+            <div class="menu-note">AUTO-AIM COMBAT <i></i> LIMITED AMMUNITION <i></i> 8 ENEMY TYPES <i></i> 5 BOSSES <i></i> 8 ULTIMATES <i></i> HARDCORE MODE <i></i> KEYBOARD + TOUCH</div>
           </div>
         </div>
         <div class="menu-right">
@@ -295,7 +300,7 @@ export class UI {
             <div class="menu-chip"><i>${icon('weatherStorm')}</i><div><b>LIVING WEATHER</b><span>Rain-slick streets, lightning storms, rolling fog and overcast nights.</span></div></div>
             <div class="menu-chip"><i>${icon('skull')}</i><div><b>FIVE UNIQUE BOSSES</b><span>Colossus, Stalker, Broodmother, Abomination and The Origin.</span></div></div>
           </div>
-          <div class="menu-version">MALFORM <i></i> BUILD 1.2.0 <i></i> LOCAL PROFILE SAVED</div>
+          <div class="menu-version">MALFORM <i></i> BUILD 1.3.0 <i></i> LOCAL PROFILE SAVED</div>
         </div>
       </div>`,
       'menu',
@@ -320,9 +325,16 @@ export class UI {
     }).join('') + `<button class="ld-tab ld-tab-charm ${tab === 'charm' ? 'active' : ''}" type="button" data-action="loadout-tab" data-slot="charm">
         <span class="ld-tab-ico">${icon(charm.icon)}</span>
         <span class="ld-tab-copy"><small>GUN CHARM</small><b>${escapeHtml(charm.name)}</b></span>
+      </button><button class="ld-tab ld-tab-avatar ${tab === 'avatar' ? 'active' : ''}" type="button" data-action="loadout-tab" data-slot="avatar">
+        <span class="ld-tab-ico">${icon('loadout')}</span>
+        <span class="ld-tab-copy"><small>SURVIVOR AVATAR</small><b>${escapeHtml(avatarOf(p.avatar).name)}</b></span>
       </button>`;
     if (tab === 'charm') {
       this.setOverlay(this.charmLoadoutHtml(p, tabsHtml, charm), 'loadout');
+      return;
+    }
+    if (tab === 'avatar') {
+      this.setOverlay(this.avatarLoadoutHtml(p, tabsHtml), 'loadout');
       return;
     }
     const list = WEAPON_LIST.filter((w) => w.slot === tab && !w.tutorialOnly);
@@ -436,6 +448,52 @@ export class UI {
       </div>`;
   }
 
+  private avatarLoadoutHtml(p: Profile, tabsHtml: string): string {
+    const current = avatarOf(p.avatar);
+    const cards = AVATAR_LIST.map((a) => {
+      const isEq = p.avatar === a.id;
+      return `<article class="ld-card avatar-card ${isEq ? 'equipped' : ''}" style="--rc:${a.glow}">
+        <div class="ld-card-top"><span class="ld-rarity" style="color:${a.glow}">${a.codename}</span>${isEq ? '<span class="ld-eq-tag">EQUIPPED</span>' : ''}</div>
+        <div class="avatar-preview" style="--suit:${a.suit};--trim:${a.trim};--visor:${a.visor};--scarf:${a.scarf};--glow:${a.glow}">
+          <span class="av-body"></span><span class="av-head"></span><span class="av-visor"></span><span class="av-scarf"></span>
+        </div>
+        <div class="ld-card-name">${escapeHtml(a.name)}</div>
+        <button class="btn sm ${isEq ? 'ghost' : 'primary'}" type="button" data-action="equip-avatar" data-id="${a.id}" ${isEq ? 'disabled' : ''}>${isEq ? 'EQUIPPED' : 'EQUIP AVATAR'}</button>
+      </article>`;
+    }).join('');
+    return `<div class="screen pane-screen">
+        <header class="pane-head">
+          <div><span class="eyebrow">ARMORY // SURVIVOR IDENTITY</span><h2>LOADOUT</h2></div>
+          <div class="pane-meta"><span class="bank-chip">${icon('coin')} <b>${fmt(p.coins)}</b> BANK</span><button class="btn ghost" type="button" data-action="back">${icon('close')} BACK <kbd>ESC</kbd></button></div>
+        </header>
+        <div class="ld-tabs">${tabsHtml}</div>
+        <div class="ld-body">
+          <aside class="ld-detail" style="--rc:${current.glow}">
+            <div class="ld-detail-art">
+              <div class="ld-detail-rays"></div>
+              <div class="avatar-preview avatar-preview-big" style="--suit:${current.suit};--trim:${current.trim};--visor:${current.visor};--scarf:${current.scarf};--glow:${current.glow}">
+                <span class="av-body"></span><span class="av-head"></span><span class="av-visor"></span><span class="av-scarf"></span>
+              </div>
+              <span class="ld-detail-rarity" style="color:${current.glow}">EQUIPPED AVATAR</span>
+            </div>
+            <div class="ld-detail-name">${escapeHtml(current.name)}</div>
+            <div class="ld-detail-code">${escapeHtml(current.codename)}</div>
+            <p class="ld-detail-desc">Customize the survivor. Armor, visor and scarf colors change on the battlefield, on the minimap and in the survivor HUD title. Avatars are cosmetic and free to switch at any time.</p>
+            <div class="ld-mech"><h4>HOW IT WORKS</h4><ul>
+              <li>Pick any avatar below and press EQUIP AVATAR.</li>
+              <li>The colors apply in the city, on the minimap and in the survivor HUD.</li>
+              <li>Avatars never change damage, health or speed.</li>
+            </ul></div>
+          </aside>
+          <main class="ld-list-wrap">
+            <div class="ld-list-head"><h3>SURVIVOR AVATARS</h3><span>${AVATAR_LIST.length} AVAILABLE</span></div>
+            <div class="ld-grid avatar-grid">${cards}</div>
+            <div class="ld-tip"><i>${icon('info')}</i> Your avatar is saved to your profile and stays selected between runs.</div>
+          </main>
+        </div>
+      </div>`;
+  }
+
   // ─────────────── shop ───────────────
 
   showShop(inRun: boolean) {
@@ -459,7 +517,7 @@ export class UI {
         <span class="st-ico">${icon(c.icon)}</span><span class="st-copy"><b>${c.label}</b><small>${c.blurb}</small></span><em>${catCount(c.id)}</em>
       </button>`).join('');
     const oddsHtml = (() => {
-      if (run && inRun && this.shopCategory !== 'research' && this.shopCategory !== 'training') {
+      if (run && inRun && this.shopCategory !== 'research' && this.shopCategory !== 'training' && this.shopCategory !== 'ultimates' && this.shopCategory !== 'global') {
         const w = rarityWeights(run.modifiers);
         const rows = (Object.keys(RARITIES) as Rarity[]).map((r) => `<div class="odd-row" style="--rc:${RARITIES[r].color}"><span><i></i>${RARITIES[r].label}</span><b>${(w[r] * 100).toFixed(r === 'mythic' ? 2 : 1)}%</b></div>`).join('');
         return `<div class="side-card odds"><h4>RARITY ODDS</h4><p>Base weights tilted by your relics. Nothing is guaranteed.</p>${rows}
@@ -470,6 +528,18 @@ export class UI {
           <div class="big-stat"><b>${Math.round(baseHeadshotChance(p) * 100)}%</b><span>STARTING HEADSHOT CHANCE</span></div>
           <div class="big-stat small"><b>Rank ${p.headshotTraining} / ${TRAINING_MAX_RANK}</b><span>+3% per rank · cap ${Math.round(MAX_HEADSHOT_CHANCE * 100)}%</span></div>
           <p class="fine">Headshot chance and headshot damage multiplier are separate stats. Headshots currently deal ×${(createBaseStats().headshotDamageMult).toFixed(2)} damage.</p></div>`;
+      }
+      if (this.shopCategory === 'ultimates') {
+        const eq = ULTIMATES[p.equippedUltimate as keyof typeof ULTIMATES] ?? ULTIMATE_LIST[0];
+        return `<div class="side-card odds"><h4>ULTIMATE SYSTEM</h4><p>Kills, fast killstreaks, charms, headshots and bosses charge your ultimate bar. Press <b>F</b> (or tap ULT) when it is full.</p>
+          <div class="big-stat"><b>${escapeHtml(eq.name)}</b><span>EQUIPPED ULTIMATE · CHARGE ${eq.cost}</span></div>
+          <div class="big-stat small"><b>${p.unlockedUltimates.length} / ${ULTIMATE_LIST.length}</b><span>ULTIMATES UNLOCKED</span></div>
+          <p class="fine">The Nuke is the rarest ultimate: it wipes every normal infected on the map, deals massive boss damage and needs 500 charge. The Helicopter Gunship makes you invulnerable while you fire from the sky.</p></div>`;
+      }
+      if (this.shopCategory === 'global') {
+        return `<div class="side-card odds"><h4>GLOBAL PROGRESSION</h4><p>Permanent account-wide upgrades. They apply to every run in every mode and never reset. Run-specific relics and supplies still exist in their own tabs.</p>
+          <div class="big-stat"><b>${Object.values(p.globalUpgrades ?? {}).reduce((a, b) => a + b, 0)}</b><span>TOTAL GLOBAL RANKS</span></div>
+          <p class="fine">Run upgrades (charms) stay run-specific. Global ranks are the long-term power curve.</p></div>`;
       }
       if (this.shopCategory === 'research') {
         return `<div class="side-card odds"><h4>RESEARCH SCIENTIST</h4><p>Doctor Voss converts coins and zombie heads into weapon phases. Every weapon has three phases: Phase 1 is the base form, Phase 3 is the strongest.</p>
@@ -528,16 +598,20 @@ export class UI {
     const isRelic = item.category === 'relics';
     const isSupply = item.category === 'supply';
     const isTraining = item.category === 'training';
-    const accent = isRelic ? '#ffcf6b' : isSupply ? '#6fdcff' : isTraining ? '#ff9d6b' : item.weaponId ? weaponRarityColor(WEAPONS[item.weaponId].rarity) : '#c8d0d8';
+    const accent = isRelic ? '#ffcf6b' : isSupply ? '#6fdcff' : isTraining ? '#ff9d6b' : item.weaponId ? weaponRarityColor(WEAPONS[item.weaponId].rarity) : item.ultimateId ? (ULTIMATES[item.ultimateId as keyof typeof ULTIMATES]?.color ?? '#ffd15a') : item.globalId ? '#8fe6ff' : '#c8d0d8';
     const shortOnCoins = view.disabled && !view.requirement && view.reason.startsWith('Need ');
-    const owned = view.owned && !!item.weaponId;
-    const button = view.disabled
-      ? view.requirement
-        ? `<span class="buy-btn locked">${icon('lock')} LOCKED</span>`
-        : shortOnCoins
-          ? `<span class="buy-btn disabled">${icon('coin')} ${fmt(view.price)} <span>SHORT</span></span>`
-          : `<span class="buy-btn disabled">${view.maxed ? 'MAXED' : owned ? 'OWNED' : 'LOCKED'}</span>`
-      : `<button class="buy-btn" type="button" data-action="buy" data-id="${item.id}">${icon('coin')} ${fmt(view.price)} <span>${owned ? 'OWNED' : 'BUY'}</span></button>`;
+    const owned = view.owned && (!!item.weaponId || !!item.ultimateId);
+    const button = view.canEquip && !view.disabled
+      ? view.equipped
+        ? `<span class="buy-btn disabled equipped-btn">${icon('check')} EQUIPPED</span>`
+        : `<button class="buy-btn equip-btn" type="button" data-action="buy" data-id="${item.id}">${icon(item.weaponId ? 'loadout' : 'lightning')} <span>EQUIP</span></button>`
+      : view.disabled
+        ? view.requirement
+          ? `<span class="buy-btn locked">${icon('lock')} LOCKED</span>`
+          : shortOnCoins
+            ? `<span class="buy-btn disabled">${icon('coin')} ${fmt(view.price)} <span>SHORT</span></span>`
+            : `<span class="buy-btn disabled">${view.maxed ? 'MAXED' : owned ? 'OWNED' : 'LOCKED'}</span>`
+        : `<button class="buy-btn" type="button" data-action="buy" data-id="${item.id}">${icon('coin')} ${fmt(view.price)} <span>${item.ultimateId ? 'UNLOCK' : item.globalId ? 'UPGRADE' : owned ? 'EQUIP' : 'BUY'}</span></button>`;
     const reason = view.disabled && view.reason && !view.requirement ? `<div class="shop-reason">${icon('info')} ${escapeHtml(view.reason)}</div>` : '';
     const effect = view.effectNow ? `<div class="shop-effect">${escapeHtml(view.effectNow)}</div>` : '';
     const req = view.requirement ? `<div class="shop-req">${icon('lock')} ${escapeHtml(view.requirement)}</div>` : '';
@@ -701,7 +775,7 @@ export class UI {
         <div class="set-copy"><b>${label}</b><span>${desc}</span></div>
         <div class="set-control range-wrap"><input type="range" min="0" max="100" step="1" value="${Math.round(s[key] * 100)}" data-setting-range="${key}" aria-label="${label}" /><span class="range-val">${Math.round(s[key] * 100)}%</span></div>
       </div>`;
-    const toggle = (key: 'screenShake' | 'damageNumbers' | 'showMinimap' | 'compactHud', label: string, desc: string) => `
+    const toggle = (key: 'screenShake' | 'damageNumbers' | 'showMinimap' | 'compactHud' | 'autoFire' | 'hardcore', label: string, desc: string) => `
       <div class="set-row">
         <div class="set-copy"><b>${label}</b><span>${desc}</span></div>
         <label class="switch"><input type="checkbox" data-setting-toggle="${key}" ${s[key] ? 'checked' : ''} aria-label="${label}" /><span class="switch-track"><i></i></span></label>
@@ -727,6 +801,8 @@ export class UI {
               <div class="set-copy"><b>Touch controls</b><span>On-screen stick and buttons. AUTO shows them on touch screens, ON forces them on, OFF hides them.</span></div>
               <div class="set-control seg">${TOUCH_MODES.map((q: TouchMode) => `<button type="button" class="seg-btn ${s.touchControls === q ? 'active' : ''}" data-setting-touch="${q}" aria-pressed="${s.touchControls === q}">${q.toUpperCase()}</button>`).join('')}</div>
             </div>
+            ${toggle('autoFire', 'Auto-fire', 'ON: guns fire automatically. OFF: hold LMB / touch aim / trigger to fire. Press T in a run to toggle.')}
+            ${toggle('hardcore', 'Hardcore mode', 'Tougher and deadlier infected, faster spawns and bigger rewards. Applies to the next normal run; revives cost more.')}
             ${toggle('compactHud', 'Compact display', 'Shrinks the HUD, weapon dock, minimap and touch controls so more of the city stays visible.')}
             ${toggle('screenShake', 'Screen shake', 'Impact shake from explosions, bosses and heavy weapons.')}
             ${toggle('damageNumbers', 'Damage numbers', 'Floating damage values on hit. Headshot callouts stay visible.')}
@@ -742,8 +818,11 @@ export class UI {
                 <div><kbd>1</kbd><kbd>2</kbd><span>Select primary / sidearm directly</span></div>
                 <div><kbd>R</kbd><span>Reload the selected gun, then the other</span></div>
                 <div><kbd>Q</kbd><span>Melee strike at nearest infected</span></div>
-                <div><kbd>E</kbd><span>Use utility at cursor</span></div>
+                <div><kbd>E</kbd><span>Quick-use utility at cursor</span></div>
                 <div><kbd>RMB</kbd><span>Alternate utility trigger</span></div>
+                <div><kbd>V</kbd><span>Cycle main trigger: guns → melee → utility</span></div>
+                <div><kbd>F</kbd><span>Use ultimate when the bar is full</span></div>
+                <div><kbd>T</kbd><span>Toggle auto-fire on / off</span></div>
                 <div><kbd>B</kbd><span>Open the Shop (run)</span></div>
                 <div><kbd>ESC</kbd><kbd>P</kbd><span>Pause / back</span></div>
                 <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><span>Select upgrade card</span></div>
@@ -756,6 +835,8 @@ export class UI {
                 <div><kbd>MELEE</kbd><span>Swing at the nearest infected</span></div>
                 <div><kbd>UTILITY</kbd><span>Use utility at your aim point</span></div>
                 <div><kbd>SWAP</kbd><span>Tap to switch between primary and sidearm</span></div>
+                <div><kbd>SLOT</kbd><span>Tap to cycle trigger: guns → melee → utility</span></div>
+                <div><kbd>ULT</kbd><span>Tap to unleash your ultimate when charged</span></div>
                 <div><kbd>SHOP</kbd><span>Top-right button opens the shop</span></div>
                 <div><kbd>PAUSE</kbd><span>Top-right button pauses the run</span></div>
               </div>
@@ -807,7 +888,7 @@ export class UI {
             <button class="btn wide danger-ghost" type="button" data-action="to-menu">${icon('close')} MAIN MENU</button>
           </div>
           <div class="pause-foot kb-only">
-            <span><kbd>WASD</kbd> MOVE</span><span><kbd>LMB</kbd> FOCUS FIRE</span><span><kbd>X</kbd> SWAP GUN</span><span><kbd>R</kbd> RELOAD</span><span><kbd>Q</kbd> MELEE</span><span><kbd>E</kbd> UTILITY</span>
+            <span><kbd>WASD</kbd> MOVE</span><span><kbd>LMB</kbd> FOCUS FIRE</span><span><kbd>X</kbd> SWAP GUN</span><span><kbd>R</kbd> RELOAD</span><span><kbd>Q</kbd> MELEE</span><span><kbd>E</kbd> UTILITY</span><span><kbd>V</kbd> ACTIVE SLOT</span><span><kbd>F</kbd> ULTIMATE</span><span><kbd>T</kbd> AUTO-FIRE</span>
           </div>
           <div class="pause-foot touch-only">
             <span><kbd>STICK</kbd> MOVE</span><span><kbd>DRAG</kbd> AIM</span><span><kbd>SWAP</kbd> SWITCH GUN</span><span><kbd>RELOAD</kbd> MAGAZINE</span><span><kbd>MELEE</kbd> STRIKE</span><span><kbd>UTILITY</kbd> USE</span>
@@ -854,7 +935,7 @@ export class UI {
 
   // ─────────────── death ───────────────
 
-  showDeath(summary: RunSummary, profile: Profile) {
+  showDeath(summary: RunSummary, profile: Profile, revive?: { canRevive: boolean; reviveCost: number; coins: number; reviveCount: number }) {
     this.hideBossCinematic();
     const isTut = summary.mode === 'tutorial';
     const statCards = [
@@ -897,7 +978,13 @@ export class UI {
             <div class="sum-block"><h4>UPGRADE LOADOUT</h4><div class="sum-ups">${upgradesHtml}</div></div>
           </section>
           <section class="death-actions">
-            <button class="btn primary wide" type="button" data-action="restart">${icon('reload')} REDEPLOY <kbd>ENTER</kbd></button>
+            ${revive?.canRevive ? (() => {
+              const afford = revive.coins >= revive.reviveCost;
+              const next = Math.round(revive.reviveCost * 2.7 / 100) * 100;
+              return `<button class="btn revive-btn wide" type="button" data-action="revive" ${afford ? '' : 'disabled'}>${icon('heart')} REVIVE — ${icon('coin')} ${fmt(revive.reviveCost)}${afford ? '' : ' (SHORT)'}</button>
+                <div class="revive-note">${revive.reviveCount > 0 ? `Revive ${revive.reviveCount + 1} · ` : ''}Costs coins from your bank. Each revive costs ×2.7 more; the next one costs ${fmt(next)}.${afford ? ' You keep this run, upgrades and streak.' : ` You need ${fmt(revive.reviveCost - revive.coins)} more coins.`}</div>`;
+            })() : ''}
+            <button class="btn ${revive?.canRevive ? '' : 'primary'} wide" type="button" data-action="restart">${icon('reload')} ${revive?.canRevive ? 'END RUN & REDEPLOY' : 'REDEPLOY'} <kbd>ENTER</kbd></button>
             <button class="btn wide" type="button" data-action="death-shop">${icon('shop')} SPEND COINS IN SHOP</button>
             <button class="btn wide ghost" type="button" data-action="to-menu">${icon('close')} MAIN MENU</button>
             <div class="death-note"><i>${icon('info')}</i>${isTut ? 'Skip or complete the tutorial to unlock the full deployment.' : 'Coins, unlocks and training are permanent. Upgrades, charms and field supplies belong to a single run.'}</div>
@@ -935,6 +1022,90 @@ export class UI {
         </div>
       </div>`,
       'tutorialComplete',
+    );
+  }
+
+  /** Tutorial briefing overlays: device-tailored controls and the infected bestiary cards. */
+  showTutorialBriefing(kind: 'controls' | 'bestiary', step: number, total: number) {
+    const g = this.game;
+    const touch = !!g.touch?.enabled;
+    const head = `<header class="brief-head"><span class="eyebrow">TRAINING // BRIEFING ${step + 1} / ${total}</span>
+        <h2>${kind === 'controls' ? 'CONTROLS &amp; KEYBINDS' : 'INFECTED BESTIARY'}</h2>
+        <p>${kind === 'controls' ? (touch ? 'Detected device: TOUCH SCREEN. These are your on-screen controls.' : 'Detected device: KEYBOARD + MOUSE. These are your keybinds.') : 'Each card shows what the infected does, its special ability and its CONSTANT statistics. Health is not listed because it scales with danger.'}</p></header>`;
+    let body = '';
+    if (kind === 'controls') {
+      const rows = touch
+        ? [
+            ['LEFT STICK', 'Move the survivor. Push far to run.'],
+            ['DRAG RIGHT', 'Aim, focus fire and throw utility at the cursor point.'],
+            ['RELOAD', 'Reload the selected gun, then the other one.'],
+            ['MELEE', 'Quick-use melee at the nearest infected.'],
+            ['UTILITY', 'Quick-use utility at your aim point.'],
+            ['SWAP', 'Switch between primary and sidearm.'],
+            ['SLOT', 'Cycle main trigger: guns → melee → utility.'],
+            ['ULT', 'Unleash your ultimate when the bar is full.'],
+            ['SHOP', 'Top-right button opens the field shop.'],
+            ['PAUSE', 'Top-right button pauses the run.'],
+            ['1 2 3', 'Tap an upgrade card to choose it.'],
+          ]
+        : [
+            ['W A S D / ARROWS', 'Move the survivor.'],
+            ['LMB', 'Focus fire on the threat nearest the cursor.'],
+            ['X / TAB / 1 / 2', 'Swap weapons: X toggles, 1 primary, 2 sidearm.'],
+            ['R', 'Reload the selected gun, then the other.'],
+            ['Q', 'Quick-use melee at the nearest infected.'],
+            ['E / RMB', 'Quick-use utility at the cursor.'],
+            ['V', 'Cycle main trigger: guns → melee → utility.'],
+            ['F', 'Unleash your ultimate when the bar is full.'],
+            ['T', 'Toggle auto-fire on / off.'],
+            ['B', 'Open the field shop during a run.'],
+            ['ESC / P', 'Pause the run.'],
+            ['1 2 3 / R', 'Pick an upgrade card / reroll it.'],
+          ];
+      body = `<div class="brief-controls">${rows.map(([k, v]) => `<div class="brief-row"><kbd>${escapeHtml(k)}</kbd><span>${escapeHtml(v)}</span></div>`).join('')}</div>
+        <div class="brief-tips"><b>FIELD TIPS</b>
+          <span>${touch ? 'Auto-fire is ON by default. Turn it off in Settings and hold DRAG to shoot.' : 'Auto-fire is ON by default. Turn it off in Settings and hold LMB to shoot.'} Killstreaks reset after 6 seconds without a kill. Kills, fast streaks and charms charge your ultimate bar. Nightmare caps at 99% — break it with 650 kills after 20:00 for MAXIMUM 100%.</span>
+        </div>`;
+    } else {
+      const Behavior: Record<string, { behavior: string; ability: string }> = {
+        walker: { behavior: 'Shambles straight at the survivor in packs.', ability: 'None. Relentless numbers; dangerous when they surround you.' },
+        runner: { behavior: 'Sprints at high speed and zig-zags to dodge shots.', ability: 'Zig-zag burst: erratic movement up close.' },
+        spitter: { behavior: 'Keeps its distance, strafes and lobs acid from range.', ability: 'Acid spit: ranged projectile that ignores crowds.' },
+        brute: { behavior: 'Slow armored tank that closes distance and slams the ground.', ability: 'Seismic slam: telegraphed ground impact with knockback.' },
+        screamer: { behavior: 'Stays behind the horde and screeches to empower nearby infected.', ability: 'War cry: speeds up and buffs nearby infected.' },
+        elite: { behavior: 'Fast armored elite with one of three random variants.', ability: 'Blinker (short teleport), Aegis (regenerating shield) or Charger (telegraphed line charge).' },
+        hunter: { behavior: 'MAXIMUM-tier Elite Hunter. Fast pursuit with suppressive fire.', ability: 'Orb volleys at range and a brutal melee slash up close.' },
+        turret: { behavior: 'MAXIMUM-tier Sentry Turret. Rooted in place, fires from afar.', ability: 'Long-range shells at the survivor; destroy it to stop the fire.' },
+        egg: { behavior: 'Stationary Brood Egg left by the Broodmother.', ability: 'Hatches into a Runner if you do not destroy it in time.' },
+      };
+      const kinds = ['walker', 'runner', 'spitter', 'brute', 'screamer', 'elite', 'hunter', 'turret', 'egg'];
+      body = `<div class="brief-bestiary">${kinds.map((k) => {
+        const d = ENEMY_DEFS[k];
+        const b = Behavior[k];
+        return `<article class="bestiary-card" style="--ac:${d.color};--gl:${d.glow}">
+          <div class="bc-head"><span class="bc-badge" style="color:${d.glow}">${escapeHtml(d.xpLabel)}</span><h3>${escapeHtml(d.name)}</h3></div>
+          <div class="bc-art" style="--ac:${d.color};--gl:${d.glow}"><i></i></div>
+          <p class="bc-behavior"><b>BEHAVIOR</b>${escapeHtml(b.behavior)}</p>
+          <p class="bc-ability"><b>SPECIAL</b>${escapeHtml(b.ability)}</p>
+          <div class="bc-stats">
+            <span><small>SPEED</small><b>${d.speed}</b></span>
+            <span><small>CONTACT DMG</small><b>${d.damage}</b></span>
+            <span><small>RADIUS</small><b>${d.radius}</b></span>
+            <span><small>ATTACK CD</small><b>${d.attackCooldown}s</b></span>
+            <span><small>COINS</small><b>${d.coinMin}–${d.coinMax}</b></span>
+            <span><small>CHARMS</small><b>${d.charmDrops} ${d.charmType.toUpperCase()}</b></span>
+          </div>
+        </article>`;
+      }).join('')}</div>
+      <div class="brief-tips"><b>NOTE</b><span>Damage shown is base damage before danger scaling. Health is NOT shown because it scales with danger and Hardcore mode. Elites and bosses drop far more coins, charms and zombie heads.</span></div>`;
+    }
+    this.setOverlay(
+      `<div class="screen pane-screen brief-screen">
+        ${head}
+        <div class="brief-body">${body}</div>
+        <div class="brief-foot"><button class="btn primary wide" type="button" data-action="tutorial-next">${icon('check')} CONTINUE <kbd>ENTER</kbd></button></div>
+      </div>`,
+      'briefing',
     );
   }
 
@@ -1118,6 +1289,11 @@ export class UI {
         if (slot && id) g.equipFromLoadout(slot, id);
         break;
       }
+      case 'equip-avatar': {
+        const id = btn.dataset.id;
+        if (id) g.equipAvatar(id);
+        break;
+      }
       case 'equip-charm': {
         const id = btn.dataset.id;
         if (id) g.equipCharm(id);
@@ -1169,6 +1345,12 @@ export class UI {
       case 'death-shop':
         g.openShopFromDeath();
         break;
+      case 'revive':
+        g.reviveRun();
+        break;
+      case 'tutorial-next':
+        g.continueTutorialBrief();
+        break;
       case 'start-run':
         g.startRun();
         break;
@@ -1208,8 +1390,11 @@ export class UI {
     const target = e.target as HTMLInputElement | null;
     if (!target) return;
     if (target.matches('[data-setting-toggle]')) {
-      const key = target.dataset.settingToggle as 'screenShake' | 'damageNumbers' | 'showMinimap' | 'compactHud';
+      const key = target.dataset.settingToggle as 'screenShake' | 'damageNumbers' | 'showMinimap' | 'compactHud' | 'autoFire' | 'hardcore';
       this.game.setSetting(key, target.checked);
+      if (key === 'hardcore') {
+        this.game.ui.toast(this.game.profile.settings.hardcore ? 'Hardcore mode ON for your next run.' : 'Hardcore mode OFF.', this.game.profile.settings.hardcore ? 'danger' : 'info', 'skull');
+      }
     }
   }
 
@@ -1242,6 +1427,8 @@ export class UI {
       fill.classList.toggle('mid', hpPct >= 0.35 && hpPct < 0.65);
     }
     this.setText('hud-hp-text', String(Math.ceil(run.health)));
+    const vt = document.querySelector('.vitals-title');
+    if (vt) vt.textContent = `SURVIVOR // ${avatarOf(game.profile.avatar).codename}`;
     const hpNum = this.$['hud-hp-text']?.parentElement;
     if (hpNum) {
       const small = hpNum.querySelector('small');
@@ -1273,14 +1460,17 @@ export class UI {
     if (root) {
       root.style.setProperty('--dc', dColor);
       root.classList.toggle('hot', dangerFill > 0.66);
+      root.classList.toggle('max-tier', d.current.maxTier);
+      root.classList.toggle('hardcore', run.hardcore);
     }
+    this.$['hud-hardcore']?.classList.toggle('hidden', !run.hardcore);
+    this.setText('danger-label', d.displayLabel());
     const df = this.$['danger-fill'];
     if (df) {
       df.style.width = `${Math.max(2.2, dangerFill * 100)}%`;
       df.style.background = `linear-gradient(90deg, ${dColor}aa, ${dColor})`;
       df.style.boxShadow = `0 0 14px ${dColor}88`;
     }
-    this.setText('danger-label', d.displayLabel());
     this.setText('danger-pct', `${Math.round(dangerFill * 100)}%`);
 
     // Boss bar
@@ -1321,15 +1511,49 @@ export class UI {
     this.setText('hud-kills', fmt(run.kills));
     const nextEl = this.$['hud-next-boss'];
     if (nextEl) {
+      const bossesAlive = game.enemies.filter((e) => e.boss && !e.dead).length;
+      const maxGate = run.mode === 'normal' && run.elapsed >= DANGER_FULL_AT && run.kills < MAX_TIER_KILLS ? ` · MAX IN ${MAX_TIER_KILLS - run.kills} KILLS` : '';
       if (run.mode === 'tutorial') {
         this.setText('hud-next-boss', 'TRAINING SIMULATION');
-      } else if (boss) {
-        this.setText('hud-next-boss', 'BOSS ENCOUNTER ACTIVE');
+      } else if (bossesAlive > 0) {
+        this.setText('hud-next-boss', `BOSS ENCOUNTER ACTIVE${bossesAlive > 1 ? ` ×${bossesAlive}` : ''}${maxGate}`);
       } else {
         const entry = bossEntryAt(game.bossScheduleIndex);
         const remain = Math.max(0, entry.time - run.elapsed);
-        this.setText('hud-next-boss', `NEXT BOSS  ${formatTime(remain)}  ·  ${BOSS_DEFS[entry.boss].name}${entry.cycle > 0 ? ` · CYCLE ${entry.cycle + 1}` : ''}`);
+        const killsLeft = Math.max(0, entry.kills - run.kills);
+        this.setText('hud-next-boss', `NEXT BOSS · ${BOSS_DEFS[entry.boss].name} · ${killsLeft} KILLS · ${formatTime(remain)}${entry.cycle > 0 ? ` · CYCLE ${entry.cycle + 1}` : ''}${maxGate}`);
       }
+      nextEl.classList.toggle('soon', run.mode === 'normal' && bossesAlive === 0 && (run.kills >= bossEntryAt(game.bossScheduleIndex).kills - 5 || run.elapsed >= bossEntryAt(game.bossScheduleIndex).time - 15));
+    }
+
+    // Killstreak side panel: time-aware chain, 6 second window. The glowing line drains while the chain is alive.
+    const ks = this.$['killstreak'];
+    if (ks) {
+      const active = game.streak > 0;
+      ks.classList.toggle('active', active);
+      ks.classList.toggle('hot', game.streak >= 20);
+      ks.classList.toggle('blaze', game.streak >= 60);
+      this.setText('ks-count', `×${game.streak}`);
+      this.setText('ks-timer', active ? `${Math.max(0, game.streakTimer).toFixed(1)}s` : '6.0s');
+      const ksFill = this.$['ks-fill'];
+      if (ksFill) ksFill.style.width = `${active ? clamp(game.streakTimer / 6, 0, 1) * 100 : 0}%`;
+    }
+
+    // Ultimate bar: charged by kills, fast killstreaks, charms, headshots and bosses.
+    const ultDef = run.ultimateDef;
+    const ultPct = clamp(run.ultCharge / Math.max(1, ultDef.cost), 0, 1);
+    const ultPanel = this.$['ult-panel'];
+    if (ultPanel) {
+      const ready = run.ultimateReady();
+      ultPanel.classList.toggle('ready', ready);
+      ultPanel.classList.toggle('active', run.ultActive > 0);
+      ultPanel.style.setProperty('--uc', ultDef.color);
+      const uf = this.$['ult-fill'];
+      if (uf) uf.style.width = `${ultPct * 100}%`;
+      this.setText('ult-pct', `${Math.floor(run.ultCharge)} / ${ultDef.cost}`);
+      this.setText('ult-name', ultDef.name.toUpperCase());
+      const boarding = run.gunshipTimer > 0 && (run.ultActiveMax - run.gunshipTimer) < 0.9;
+      this.setText('ult-state', run.ultActive > 0 ? (boarding ? 'BOARDING HELI' : `ACTIVE · ${Math.ceil(run.ultActive)}s`) : ready ? (this.game.touch?.enabled ? 'READY · TAP ULT' : 'READY · PRESS F') : run.mode === 'tutorial' ? 'TRAINING' : 'CHARGING');
     }
 
     // Charm bar
@@ -1348,7 +1572,7 @@ export class UI {
       run.primary.weaponId, run.primary.mag, run.primary.reserve, run.primary.reloading ? 1 : 0,
       run.secondary.weaponId, run.secondary.mag, run.secondary.reserve, run.secondary.reloading ? 1 : 0,
       run.melee.weaponId, run.melee.charges, Math.floor(run.melee.chargeTimer * 4),
-      run.utility.weaponId, run.utility.charges, cur,
+      run.utility.weaponId, run.utility.charges, cur, run.activeSlot,
     ].join('|');
     if (this.cache['chips'] !== chipKey) {
       this.cache['chips'] = chipKey;
@@ -1373,11 +1597,16 @@ export class UI {
         </div>`;
       };
       this.$['slot-chips'].innerHTML =
-        chip('primary', 'PRIMARY', '1', cur === 'primary') +
-        chip('secondary', 'SIDEARM', '2', cur === 'secondary') +
-        chip('melee', 'MELEE', 'Q', false) +
-        chip('utility', 'UTILITY', 'E', false);
+        chip('primary', 'PRIMARY', '1', run.activeSlot === 'gun' && cur === 'primary') +
+        chip('secondary', 'SIDEARM', '2', run.activeSlot === 'gun' && cur === 'secondary') +
+        chip('melee', 'MELEE', 'V', run.activeSlot === 'melee') +
+        chip('utility', 'UTILITY', 'V', run.activeSlot === 'utility');
     }
+    // Weapon dock mode label: gun auto/manual fire or melee/utility active slot.
+    const modeLabel = run.activeSlot === 'melee' ? 'MELEE ACTIVE · V' : run.activeSlot === 'utility' ? 'UTILITY ACTIVE · V' : game.profile.settings.autoFire ? 'AUTO-FIRE · T' : 'MANUAL FIRE · HOLD LMB';
+    this.setText('wc-mode', modeLabel);
+    this.$['wc-mode']?.classList.toggle('manual', run.activeSlot === 'gun' && !game.profile.settings.autoFire);
+    this.$['wc-mode']?.classList.toggle('slot-alt', run.activeSlot !== 'gun');
     if (this.iconCache['wcicon'] !== rt.def.icon) {
       this.iconCache['wcicon'] = rt.def.icon;
       if (this.$['wc-icon']) this.$['wc-icon'].innerHTML = icon(rt.def.icon);
@@ -1506,9 +1735,12 @@ export class UI {
         g.fillStyle = e.boss.def.accent;
         g.beginPath(); g.arc(e.x * sx, e.y * sy, 5.5, 0, Math.PI * 2); g.fill();
         g.strokeStyle = '#ffffff'; g.lineWidth = 1.4; g.stroke();
-      } else if (e.kind === 'elite') {
-        g.fillStyle = '#ffcf5a';
+      } else if (e.kind === 'elite' || e.kind === 'hunter') {
+        g.fillStyle = e.kind === 'hunter' ? '#ff4d5a' : '#ffcf5a';
         g.beginPath(); g.arc(e.x * sx, e.y * sy, 3.4, 0, Math.PI * 2); g.fill();
+      } else if (e.kind === 'turret') {
+        g.fillStyle = '#ff8a3d';
+        g.fillRect(e.x * sx - 2.5, e.y * sy - 2.5, 5, 5);
       } else if (e.kind === 'egg') {
         g.fillStyle = '#ff6ec7';
         g.fillRect(e.x * sx - 2, e.y * sy - 2, 4, 4);

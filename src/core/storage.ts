@@ -1,6 +1,8 @@
 import type { BossId, SlotKey } from './types';
 import { WEAPONS, STARTER_WEAPONS, normalizePhase } from '../data/weapons';
 import { CHARMS, DEFAULT_CHARM, STARTER_CHARMS } from '../data/charms';
+import { STARTER_ULTIMATES } from '../data/ultimates';
+import { DEFAULT_AVATAR, AVATARS } from '../data/avatars';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export const GRAPHICS_PRESETS: GraphicsQuality[] = ['low', 'medium', 'high'];
@@ -17,6 +19,8 @@ export interface Settings {
   graphics: GraphicsQuality;
   touchControls: TouchMode;
   compactHud: boolean;
+  autoFire: boolean;
+  hardcore: boolean;
 }
 
 export interface Stats {
@@ -31,6 +35,8 @@ export interface Stats {
   bossKills: Record<BossId, number>;
   headshots: number;
   upgradesPicked: number;
+  ultimatesUsed: number;
+  revives: number;
 }
 
 export interface Profile {
@@ -46,11 +52,20 @@ export interface Profile {
   tutorialComplete: boolean;
   unlockedCharms: string[];
   equippedCharm: string;
+  /** Selected survivor avatar id. */
+  avatar: string;
+  /** Ultimates unlocked permanently. */
+  unlockedUltimates: string[];
+  equippedUltimate: string;
+  /** Permanent account-wide upgrade ranks. */
+  globalUpgrades: Record<string, number>;
   stats: Stats;
   settings: Settings;
 }
 
 export const STORAGE_KEY = 'malform.profile.v1';
+/** Version 2 resets every older save (new ultimate, global progression and avatar systems). */
+export const PROFILE_VERSION = 2;
 export const MAX_HEADSHOT_CHANCE = 0.9;
 export const BASE_HEADSHOT_CHANCE = 0.15;
 export const TRAINING_STEP = 0.03;
@@ -66,6 +81,8 @@ const defaultSettings = (): Settings => ({
   graphics: 'high',
   touchControls: 'auto',
   compactHud: false,
+  autoFire: true,
+  hardcore: false,
 });
 
 const defaultStats = (): Stats => ({
@@ -80,10 +97,12 @@ const defaultStats = (): Stats => ({
   bossKills: { colossus: 0, stalker: 0, broodmother: 0, abomination: 0, origin: 0 },
   headshots: 0,
   upgradesPicked: 0,
+  ultimatesUsed: 0,
+  revives: 0,
 });
 
 export const createDefaultProfile = (): Profile => ({
-  version: 1,
+  version: PROFILE_VERSION,
   coins: 0,
   zombieHeads: 0,
   unlockedWeapons: [...STARTER_WEAPONS],
@@ -93,6 +112,10 @@ export const createDefaultProfile = (): Profile => ({
   tutorialComplete: false,
   unlockedCharms: [...STARTER_CHARMS],
   equippedCharm: DEFAULT_CHARM,
+  avatar: DEFAULT_AVATAR,
+  unlockedUltimates: [...STARTER_ULTIMATES],
+  equippedUltimate: STARTER_ULTIMATES[0],
+  globalUpgrades: {},
   stats: defaultStats(),
   settings: defaultSettings(),
 });
@@ -103,19 +126,26 @@ export const loadProfile = (): Profile => {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<Profile>;
+    // Hard reset: every save from before the overhaul starts fresh.
+    if (!parsed || parsed.version !== PROFILE_VERSION) return base;
     const p: Profile = {
       ...base,
       ...parsed,
       stats: { ...base.stats, ...(parsed.stats ?? {}), bossKills: { ...base.stats.bossKills, ...(parsed.stats?.bossKills ?? {}) } },
       settings: { ...base.settings, ...(parsed.settings ?? {}) },
       loadout: { ...base.loadout, ...(parsed.loadout ?? {}) },
+      globalUpgrades: { ...(parsed.globalUpgrades && typeof parsed.globalUpgrades === 'object' ? parsed.globalUpgrades : {}) },
     };
+    p.version = PROFILE_VERSION;
     p.coins = Math.max(0, Number.isFinite(p.coins) ? Math.floor(p.coins) : 0);
     p.zombieHeads = Math.max(0, Number.isFinite(p.zombieHeads) ? Math.floor(p.zombieHeads) : 0);
     p.headshotTraining = Math.max(0, Math.min(TRAINING_MAX_RANK, Math.floor(p.headshotTraining || 0)));
     if (!GRAPHICS_PRESETS.includes(p.settings.graphics)) p.settings.graphics = 'high';
     if (!TOUCH_MODES.includes(p.settings.touchControls)) p.settings.touchControls = 'auto';
     p.settings.compactHud = Boolean(p.settings.compactHud);
+    p.settings.autoFire = p.settings.autoFire !== false;
+    p.settings.hardcore = Boolean(p.settings.hardcore);
+    if (!AVATARS[p.avatar]) p.avatar = DEFAULT_AVATAR;
     p.unlockedWeapons = Array.from(new Set([...STARTER_WEAPONS, ...(Array.isArray(parsed.unlockedWeapons) ? parsed.unlockedWeapons : [])])).filter(
       (id) => !!WEAPONS[id] && !WEAPONS[id].tutorialOnly,
     );
@@ -130,6 +160,8 @@ export const loadProfile = (): Profile => {
       (id) => !!CHARMS[id],
     );
     if (!p.unlockedCharms.includes(p.equippedCharm)) p.equippedCharm = DEFAULT_CHARM;
+    p.unlockedUltimates = Array.from(new Set([...STARTER_ULTIMATES, ...(Array.isArray(parsed.unlockedUltimates) ? parsed.unlockedUltimates : [])]));
+    if (!p.unlockedUltimates.includes(p.equippedUltimate)) p.equippedUltimate = STARTER_ULTIMATES[0];
     for (const slot of ['primary', 'secondary', 'melee', 'utility'] as SlotKey[]) {
       const id = p.loadout[slot];
       const def = WEAPONS[id];
@@ -167,7 +199,7 @@ export const clearProfile = () => {
   }
 };
 
-export const trainingCost = (rank: number) => Math.round(280 * Math.pow(1.55, Math.max(0, rank)) / 10) * 10;
+export const trainingCost = (rank: number) => Math.round(660 * Math.pow(1.6, Math.max(0, rank)) / 100) * 100;
 export const weaponPhase = (p: Profile, id: string) => normalizePhase(p.weaponPhases?.[id] ?? 1);
 export const baseHeadshotChance = (p: Profile) =>
   Math.min(MAX_HEADSHOT_CHANCE, BASE_HEADSHOT_CHANCE + p.headshotTraining * TRAINING_STEP);

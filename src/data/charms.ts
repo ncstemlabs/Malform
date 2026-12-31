@@ -53,6 +53,10 @@ export const CHARM_LIST: CharmDef[] = [
   },
 ];
 
+// 1.3.0 price inflation: cosmetic gun charms rise with every other shop price.
+const CHARM_PRICE_INFLATION = 2.4;
+for (const c of CHARM_LIST) if (c.price > 0) c.price = Math.round((c.price * CHARM_PRICE_INFLATION) / 100) * 100;
+
 export const CHARMS: Record<string, CharmDef> = Object.fromEntries(CHARM_LIST.map((c) => [c.id, c]));
 
 export const STARTER_CHARMS = ['none', 'lucky_bullet', 'red_ribbon'];

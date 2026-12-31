@@ -12,6 +12,10 @@ import {
 import type { CombatStats, GunRuntime, MeleeRuntime, UtilityRuntime } from '../data/weapons';
 import { UPGRADES_BY_ID } from '../data/upgrades';
 import type { PreviewCtx, RarityModifiers, UpgradeCard } from '../data/upgrades';
+import { globalBonuses } from '../data/global';
+import type { GlobalBonuses } from '../data/global';
+import { ULTIMATES } from '../data/ultimates';
+import type { UltimateId } from '../data/ultimates';
 
 export interface GunSlotState {
   weaponId: string;
@@ -51,6 +55,8 @@ export interface UtilitySlotState {
   cooldown: number;
 }
 
+export type ActiveSlot = 'gun' | 'melee' | 'utility';
+
 export interface RunModifiers extends RarityModifiers {
   secondChances: number;
   collectorLens: number;
@@ -77,8 +83,8 @@ export interface SummaryUpgrade {
 }
 
 export const CHARM_POINTS = { green: 1, red: 2, gold: 4 } as const;
-/** Upgrade bar goal per charm level: 4, 7, 11, 16, 21, 27, 34 ... Easy first pick, then it climbs. */
-export const charmGoalForLevel = (level: number) => 4 + level * 3 + Math.floor(level * level * 0.35);
+/** Upgrade bar goal climbs steeply: 4, 9, 17, 30, 48, 71, 100, 136 ... */
+export const charmGoalForLevel = (level: number) => 4 + level * 4 + Math.floor(level * level * 1.2) + Math.floor(level * level * level * 0.04);
 
 export const createModifiers = (): RunModifiers => ({
   luckyCoin: 0,
@@ -95,6 +101,8 @@ export const createModifiers = (): RunModifiers => ({
 export class RunState {
   profile: Profile;
   mode: 'normal' | 'tutorial';
+  hardcore: boolean;
+  globals: GlobalBonuses;
   elapsed = 0;
   kills = 0;
   headshots = 0;
@@ -121,6 +129,29 @@ export class RunState {
   lastFiredPrimary = 0;
   purchases: Record<string, number> = {};
   headshotChanceBase = BASE_HEADSHOT_CHANCE;
+  /** Ultimate system */
+  ultimateId: UltimateId;
+  ultCharge = 0;
+  ultActive = 0;
+  ultActiveMax = 0;
+  /** Extra systems */
+  reviveCount = 0;
+  ultimatesUsed = 0;
+  activeSlot: ActiveSlot = 'gun';
+  overdriveTimer = 0;
+  aegisTimer = 0;
+  timeFreezeTimer = 0;
+  gunshipTimer = 0;
+  gunshipX = 0;
+  gunshipY = 0;
+  gunshipAngle = 0;
+  gunshipFire = 0;
+  orbitalTimer = 0;
+  orbitalX = 0;
+  orbitalY = 0;
+  singularityTimer = 0;
+  singularityX = 0;
+  singularityY = 0;
 
   primary!: GunSlotState;
   secondary!: GunSlotState;
@@ -131,16 +162,26 @@ export class RunState {
   utilityRt: UtilityRuntime | null = null;
 
   currentGun: 'primary' | 'secondary' = 'primary';
-  /** Gun that actually fired the most recent shot (used for refunds while the other gun covers). */
   lastFiredGun: 'primary' | 'secondary' = 'primary';
-  /** Holstered gun waiting for the current reload to finish (R reloads selected, then the other). */
   reloadQueue: 'primary' | 'secondary' | null = null;
   constructor(profile: Profile, mode: 'normal' | 'tutorial') {
     this.profile = profile;
     this.mode = mode;
+    this.hardcore = mode === 'normal' && !!profile.settings.hardcore;
+    this.globals = globalBonuses(profile.globalUpgrades);
+    const unlocked = profile.unlockedUltimates.includes(profile.equippedUltimate) ? profile.equippedUltimate : 'overdrive';
+    this.ultimateId = (ULTIMATES[unlocked as UltimateId] ? unlocked : 'overdrive') as UltimateId;
+    if (mode === 'tutorial') {
+      this.globals = { ...this.globals, damageMult: 1, maxHealthBonus: 0, fireRateMult: 1, moveSpeedMult: 1, damageReduction: 0, coinMult: 1, pickupRadiusMult: 1, dropRateMult: 1, reviveDiscount: 0 };
+      this.hardcore = false;
+    }
     this.initSlots();
     this.recompute(true);
     this.health = this.maxHealth;
+  }
+
+  get ultimateDef() {
+    return ULTIMATES[this.ultimateId] ?? ULTIMATES.overdrive;
   }
 
   private makeGunSlot(id: string): GunSlotState {
@@ -152,7 +193,6 @@ export class RunState {
 
   initSlots() {
     const l = this.profile.loadout;
-    // Training always starts with the weak Noob Pistol. The Starter Pistol is bought in the training shop.
     this.primary = this.makeGunSlot(this.mode === 'tutorial' ? 'noob_pistol' : l.primary);
     this.secondary = this.makeGunSlot(l.secondary);
     this.melee = {
@@ -162,7 +202,7 @@ export class RunState {
     this.utility = { weaponId: l.utility, charges: 1, maxCharges: 1, cooldown: 0 };
   }
 
-  /** Rebuild all derived values from base profile + run upgrades. */
+  /** Rebuild all derived values from base profile + global upgrades + run upgrades. */
   recompute(fresh = false) {
     const s = createBaseStats();
     s.headshotChance = baseHeadshotChance(this.profile) + this.modifiers.marksman * 0.03;
@@ -171,17 +211,30 @@ export class RunState {
       if (!def) continue;
       def.apply(s, up.value);
     }
-    // Shop-purchased Weapon Tuning Kits improve every weapon for the rest of this run.
+    // Permanent account-wide upgrades apply in every run.
+    const g = this.globals;
+    s.damageMult *= g.damageMult;
+    s.maxHealthBonus += g.maxHealthBonus;
+    s.fireRateMult *= g.fireRateMult;
+    s.moveSpeedMult *= g.moveSpeedMult;
+    s.damageReduction = Math.min(0.65, s.damageReduction + g.damageReduction);
+    s.ultChargeMult *= g.ultChargeMult;
+    s.coinMult *= g.coinMult;
+    s.coinRadiusMult *= g.pickupRadiusMult;
+    s.charmRadiusMult *= g.pickupRadiusMult;
+    s.dropRateMult *= g.dropRateMult;
+    s.headDropMult *= g.dropRateMult;
+    s.reviveDiscount = Math.min(0.7, s.reviveDiscount + g.reviveDiscount);
     if (this.modifiers.weaponTuning > 0) {
       s.damageMult *= 1 + 0.10 * this.modifiers.weaponTuning;
       s.fireRateMult *= 1 + 0.04 * this.modifiers.weaponTuning;
     }
     // Unique boss boons: each boss grants a different permanent (run-only) bonus.
-    if (this.modifiers.bossBoons.includes('colossus')) s.maxHealthBonus += 30;
-    if (this.modifiers.bossBoons.includes('stalker')) s.moveSpeedMult *= 1.06;
-    if (this.modifiers.bossBoons.includes('broodmother')) s.charmValueMult *= 1.15;
-    if (this.modifiers.bossBoons.includes('abomination')) s.damageMult *= 1.08;
-    if (this.modifiers.bossBoons.includes('origin')) s.headshotChance += 0.05;
+    if (this.modifiers.bossBoons.includes('colossus')) s.maxHealthBonus += 20;
+    if (this.modifiers.bossBoons.includes('stalker')) s.moveSpeedMult *= 1.05;
+    if (this.modifiers.bossBoons.includes('broodmother')) s.charmValueMult *= 1.1;
+    if (this.modifiers.bossBoons.includes('abomination')) s.damageMult *= 1.06;
+    if (this.modifiers.bossBoons.includes('origin')) s.headshotChance += 0.04;
     s.headshotChance = clamp(s.headshotChance, 0, MAX_HEADSHOT_CHANCE);
     this.stats = s;
     this.headshotChanceBase = baseHeadshotChance(this.profile);
@@ -219,7 +272,8 @@ export class RunState {
         slot.maxMag = rt.mag;
         slot.maxReserve = rt.reserveCap;
         slot.mag = Math.min(slot.mag, slot.maxMag);
-        slot.reserve = Math.min(slot.reserve, slot.maxReserve);
+        // Ammo boxes can overflow the reserve up to 150%; recompute must never delete that overflow.
+        slot.reserve = Math.min(slot.reserve, Math.ceil(slot.maxReserve * 1.5));
       }
     }
     const mRt = this.meleeRt;
@@ -266,7 +320,6 @@ export class RunState {
     }
     this.recompute(false);
     if (!preserveAmmo) {
-      // fill explicit values (recompute only adds deltas)
       if (def.slot === 'primary' || def.slot === 'secondary') {
         const slot = this[def.slot];
         slot.mag = slot.maxMag;
@@ -280,6 +333,12 @@ export class RunState {
         this.utility.charges = this.utility.maxCharges;
       }
     }
+  }
+
+  /** Sets which equipment group fires with the main trigger. */
+  cycleActiveSlot(): ActiveSlot {
+    this.activeSlot = this.activeSlot === 'gun' ? 'melee' : this.activeSlot === 'melee' ? 'utility' : 'gun';
+    return this.activeSlot;
   }
 
   currentGunRt(): GunRuntime {
@@ -298,10 +357,23 @@ export class RunState {
     };
   }
 
+  /** Adds ultimate charge from any source, scaled by upgrades. Returns overflow safely. */
+  addUltCharge(amount: number, source: 'kill' | 'streak' | 'charm' | 'headshot' | 'boss' | 'revive' = 'kill') {
+    if (this.mode === 'tutorial' || this.ultActive > 0) return;
+    const def = this.ultimateDef;
+    if (this.ultCharge >= def.cost) return;
+    let mult = this.stats.ultChargeMult;
+    if (source === 'streak') mult *= this.stats.streakChargeMult;
+    this.ultCharge = Math.min(def.cost, this.ultCharge + amount * mult);
+  }
+
+  ultimateReady(): boolean {
+    return this.ultCharge >= this.ultimateDef.cost && this.ultActive <= 0;
+  }
+
   takeUpgrade(card: UpgradeCard) {
     const def = UPGRADES_BY_ID[card.defId];
     if (!def) return;
-    const oldMax = this.maxHealth;
     this.upgradeHistory.push({ id: card.defId, rarity: card.rarity, value: card.value });
     this.stacks[card.defId] = (this.stacks[card.defId] ?? 0) + 1;
     const existing = this.upgradeList.find((u) => u.id === card.defId);
@@ -311,11 +383,10 @@ export class RunState {
         id: card.defId, name: def.name, rarity: card.rarity, category: def.category, icon: def.icon, count: 1,
       });
     }
-    // upgradeList keeps the rarity of the first acquisition for its badge; color comes from latest rarity
     if (existing) existing.rarity = card.rarity;
     this.recompute(false);
-    if (this.maxHealth > oldMax) this.health = Math.min(this.maxHealth, this.health + (this.maxHealth - oldMax));
-    else this.health = Math.min(this.health, this.maxHealth);
+    // Maximum health upgrades never heal: current health stays where it is, only capped by the new maximum.
+    this.health = Math.min(this.health, this.maxHealth);
   }
 
   /** Returns the number of upgrades triggered. */
@@ -323,6 +394,7 @@ export class RunState {
     const v = points * this.stats.charmValueMult * (1 + 0.15 * this.modifiers.collectorLens);
     this.charmProgress += v;
     this.charmsCollected += v;
+    this.addUltCharge(points * 0.55, 'charm');
     let leveled = 0;
     while (this.charmProgress >= this.charmGoal) {
       this.charmProgress -= this.charmGoal;
@@ -347,7 +419,6 @@ export class RunState {
   }
 
   summaryUpgrades(): SummaryUpgrade[] {
-    // Build from history so each rarity/effect is represented accurately
     const map = new Map<string, SummaryUpgrade>();
     for (const h of this.upgradeHistory) {
       const def = UPGRADES_BY_ID[h.id];

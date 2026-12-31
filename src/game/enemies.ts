@@ -233,7 +233,7 @@ export const updateEnemies = (game: Game, dt: number) => {
     e.losTimer -= dt;
     if (e.losTimer <= 0) {
       e.losTimer = 0.22 + ((e.id * 37) % 10) * 0.012;
-      e.hasLos = dist(e.x, e.y, p.x, p.y) < 520 && game.flow.hasLOS(e.x, e.y, p.x, p.y, 12);
+      e.hasLos = dist(e.x, e.y, p.x, p.y) < (e.kind === 'turret' || e.kind === 'hunter' ? 820 : 520) && game.flow.hasLOS(e.x, e.y, p.x, p.y, 12);
     }
 
     const flowDir = () => {
@@ -264,7 +264,7 @@ export const updateEnemies = (game: Game, dt: number) => {
           const lead = 0.18;
           const speed = 300 + diff.tier * 8;
           enemyProjectile(game, e.x + ux * e.radius, e.y + uy * e.radius, p.x + p.vx * lead, p.y + p.vy * lead, speed, e.damage * diff.dmgMult, 'acid', '#b4ff5a');
-          game.audio.play('throw');
+          game.audio.playAt('throw', e.x - p.x);
           game.spawnBurst(e.x + ux * 20, e.y + uy * 20, 5, '#b4ff5a', 90, 0.35, 'acid');
         }
       } else {
@@ -313,7 +313,7 @@ export const updateEnemies = (game: Game, dt: number) => {
         e.screamWindup -= dt;
         if (e.screamWindup <= 0) {
           e.screamTimer = rand(8.5, 11);
-          game.audio.play('scream');
+          game.audio.playAt('scream', e.x - p.x);
           game.spawnShockwave(e.x, e.y, 30, 420, 0.8, '#c77bff', 4);
           let buffed = 0;
           for (const o of game.enemies) {
@@ -356,7 +356,7 @@ export const updateEnemies = (game: Game, dt: number) => {
             game.spawnPortalFx(e.x, e.y, '#ffcf5a');
             e.x = nx; e.y = ny;
             game.spawnPortalFx(nx, ny, '#ffcf5a');
-            game.audio.play('portal');
+            game.audio.playAt('portal', e.x - p.x, 0.9);
             break;
           }
         }
@@ -372,7 +372,7 @@ export const updateEnemies = (game: Game, dt: number) => {
           if (e.chargeWindup <= 0) {
             e.chargeTimer = 0.42; e.chargeHit = false;
             e.chargeVx = ux * 560; e.chargeVy = uy * 560;
-            game.audio.play('scream', 0.5);
+            game.audio.playAt('scream', e.x - p.x, 0.5);
           }
         } else if (e.chargeTimer > 0) {
           allowMove = false;
@@ -397,6 +397,34 @@ export const updateEnemies = (game: Game, dt: number) => {
       if (!stunned && e.chargeTimer <= 0 && d < e.radius + p.radius + 8 && e.attackTimer <= 0) {
         e.attackTimer = e.attackCooldown; e.attackAnim = 1;
         game.damagePlayer(e.damage * diff.dmgMult, e.x, e.y, 'elite');
+      }
+    } else if (e.kind === 'hunter') {
+      // Elite Hunter: fast pursuit, suppressive orb shots and a brutal melee slash.
+      const f = flowDir();
+      dirX = f.x; dirY = f.y;
+      e.spitTimer -= dt;
+      if (d < 660 && d > 90 && e.hasLos && e.spitTimer <= 0) {
+        e.spitTimer = rand(1.3, 1.9) / (1 + diff.tier * 0.03);
+        e.attackAnim = 1;
+        enemyProjectile(game, e.x + ux * e.radius, e.y + uy * e.radius, p.x + p.vx * 0.2, p.y + p.vy * 0.2, 560 + diff.tier * 12, e.damage * 0.8 * diff.dmgMult, 'orb', '#ff5a5a');
+        game.audio.playAt('shock', e.x - p.x, 0.45);
+        game.spawnBurst(e.x + ux * e.radius, e.y + uy * e.radius, 5, '#ff6a6a', 120, 0.3, 'spark');
+      }
+      if (!stunned && d < e.radius + p.radius + 10 && e.attackTimer <= 0) {
+        e.attackTimer = e.attackCooldown; e.attackAnim = 1;
+        game.damagePlayer(e.damage * diff.dmgMult, e.x, e.y, 'hunter');
+      }
+    } else if (e.kind === 'turret') {
+      // Sentry Turret: rooted in place, fires long-range shells at the survivor.
+      allowMove = false;
+      dirX = 0; dirY = 0;
+      e.spitTimer -= dt;
+      if (d < 820 && e.hasLos && e.spitTimer <= 0) {
+        e.spitTimer = Math.max(0.42, 1.1 - diff.tier * 0.05);
+        e.attackAnim = 1;
+        enemyProjectile(game, e.x + ux * e.radius, e.y + uy * e.radius, p.x + p.vx * 0.25, p.y + p.vy * 0.25, 620 + diff.tier * 16, e.damage * diff.dmgMult, 'shard', '#ff8a3d');
+        game.audio.playAt('shock', e.x - p.x, 0.35);
+        game.spawnBurst(e.x + ux * e.radius, e.y + uy * e.radius, 4, '#ffb15a', 120, 0.25, 'spark');
       }
     } else if (e.kind === 'runner') {
       const f = flowDir();
@@ -920,6 +948,68 @@ const drawEgg = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   ctx.beginPath(); ctx.arc(0, 0, 31, -Math.PI / 2, -Math.PI / 2 + TAU * (1 - pct)); ctx.stroke();
 };
 
+const drawHunter = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
+  const pulse = 0.5 + 0.5 * Math.sin(t * 6 + e.id);
+  // dark armored body with red chest core
+  ctx.fillStyle = '#1f1720';
+  ctx.beginPath(); ctx.ellipse(0, 0, e.radius * 0.95, e.radius * 0.82, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#ff4d5a'; ctx.lineWidth = 2.4; ctx.stroke();
+  // shoulder blades
+  ctx.fillStyle = '#3a2730';
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(0, side * 12);
+    ctx.lineTo(-14, side * (e.radius + 10));
+    ctx.lineTo(8, side * (e.radius - 4));
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#ff7b86'; ctx.lineWidth = 1.4; ctx.stroke();
+  }
+  // head + visor facing the survivor
+  ctx.save();
+  ctx.rotate(e.facing);
+  ctx.fillStyle = '#2b1d26';
+  ctx.beginPath(); ctx.arc(6, 0, 10, 0, TAU); ctx.fill();
+  ctx.fillStyle = `rgba(255,80,90,${0.7 + pulse * 0.3})`;
+  ctx.beginPath(); ctx.roundRect(9, -6, 6, 12, 2); ctx.fill();
+  // arm blade
+  ctx.strokeStyle = '#ff9099'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(8, 12); ctx.lineTo(28, 16 + Math.sin(t * 9) * 2); ctx.stroke();
+  ctx.restore();
+  // targeting ring
+  ctx.strokeStyle = `rgba(255,77,90,${0.25 + pulse * 0.3})`; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, 0, e.radius + 9, 0, TAU); ctx.stroke();
+};
+
+const drawTurret = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
+  const pulse = 0.5 + 0.5 * Math.sin(t * 8 + e.id);
+  // tripod legs
+  ctx.strokeStyle = '#2a2f36'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  for (const side of [-1, 1]) {
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(side * 20, side * 8 + 12); ctx.stroke();
+  }
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 22); ctx.stroke();
+  ctx.lineCap = 'butt';
+  // base
+  ctx.fillStyle = '#343a44';
+  ctx.beginPath(); ctx.arc(0, 0, 17, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#12161b'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.fillStyle = '#ff8a3d';
+  ctx.beginPath(); ctx.arc(0, 0, 6 + pulse * 1.5, 0, TAU); ctx.fill();
+  // rotating barrel
+  ctx.save();
+  ctx.rotate(e.facing);
+  ctx.fillStyle = '#4a525e';
+  ctx.beginPath(); ctx.roundRect(4, -5, 34, 10, 3); ctx.fill();
+  ctx.strokeStyle = '#151a20'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#ffb15a';
+  ctx.beginPath(); ctx.roundRect(34, -3, 8, 6, 2); ctx.fill();
+  if (e.attackAnim > 0.4) {
+    ctx.fillStyle = `rgba(255,170,80,${e.attackAnim})`;
+    ctx.beginPath(); ctx.arc(44, 0, 8 * e.attackAnim, 0, TAU); ctx.fill();
+  }
+  ctx.restore();
+};
+
 export const drawEnemies = (ctx: CanvasRenderingContext2D, game: Game, time: number) => {
   const cam = game.cam;
   const left = cam.x - cam.viewW / 2 - 120;
@@ -993,6 +1083,8 @@ export const drawEnemies = (ctx: CanvasRenderingContext2D, game: Game, time: num
     else if (e.kind === 'brute') drawBrute(ctx, e, time, glow);
     else if (e.kind === 'screamer') drawScreamer(ctx, e, time);
     else if (e.kind === 'elite') drawElite(ctx, e, time, glow);
+    else if (e.kind === 'hunter') drawHunter(ctx, e, time);
+    else if (e.kind === 'turret') drawTurret(ctx, e, time);
     else drawEgg(ctx, e, time);
     ctx.restore();
 

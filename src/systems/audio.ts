@@ -14,6 +14,8 @@ export class AudioSystem {
   private sfxVol = 0.85;
   private ambVol = 0.55;
   private last: Record<string, number> = {};
+  /** Temporary stereo panner used for spatial one-shots. */
+  private spatial: StereoPannerNode | null = null;
 
   get unlocked() {
     return !!this.ctx;
@@ -101,6 +103,7 @@ export class AudioSystem {
 
   private tone(type: OscillatorType, f0: number, f1: number, dur: number, gain: number, delay = 0, dest?: AudioNode) {
     if (!this.ctx || !this.sfx) return;
+    const out = dest ?? this.spatial ?? this.sfx;
     const t0 = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -109,13 +112,14 @@ export class AudioSystem {
     if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
     this.env(g, t0, 0.004, gain, dur);
     osc.connect(g);
-    g.connect(dest ?? this.sfx);
+    g.connect(out);
     osc.start(t0);
     osc.stop(t0 + dur + 0.06);
   }
 
   private noise(dur: number, gain: number, filterType: BiquadFilterType, f0: number, f1: number, delay = 0, q = 0.8, dest?: AudioNode) {
     if (!this.ctx || !this.sfx || !this.noiseBuf) return;
+    const out = dest ?? this.spatial ?? this.sfx;
     const t0 = this.ctx.currentTime + delay;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuf;
@@ -129,7 +133,7 @@ export class AudioSystem {
     this.env(g, t0, 0.005, gain, dur);
     src.connect(filter);
     filter.connect(g);
-    g.connect(dest ?? this.sfx);
+    g.connect(out);
     src.start(t0, Math.random());
     src.stop(t0 + dur + 0.08);
   }
@@ -203,8 +207,30 @@ export class AudioSystem {
     }
   }
 
-  play(name: string, intensity = 1) {
+  /** Plays a one-shot panned left or right relative to the listener. dx > 0 is to the right. */
+  playAt(name: string, dx: number, intensity = 1) {
+    this.play(name, intensity, Math.max(-0.9, Math.min(0.9, dx / 480)));
+  }
+
+  play(name: string, intensity = 1, pan = 0) {
     if (!this.ctx) return;
+    if (pan !== 0 && typeof this.ctx.createStereoPanner === 'function') {
+      try {
+        const panner = this.ctx.createStereoPanner();
+        panner.pan.value = pan;
+        panner.connect(this.sfx!);
+        this.spatial = panner;
+      } catch { this.spatial = null; }
+    } else this.spatial = null;
+    this.dispatch(name, intensity);
+    if (this.spatial) {
+      const p = this.spatial;
+      this.spatial = null;
+      window.setTimeout(() => { try { p.disconnect(); } catch { /* ignore */ } }, 2500);
+    }
+  }
+
+  private dispatch(name: string, intensity = 1) {
     switch (name) {
       case 'step':
         if (this.gate('step', 0.2)) this.noise(0.07, 0.055, 'bandpass', 900, 380, 0, 0.9);
@@ -316,6 +342,31 @@ export class AudioSystem {
         break;
       case 'victory':
         [392, 523, 659, 784, 1047, 1319].forEach((f, i) => this.tone('triangle', f, f, 0.3, 0.14, i * 0.08));
+        break;
+      case 'drone_shot':
+        if (this.gate('droneshot', 0.07)) { this.tone('square', 1250, 520, 0.055, 0.09); this.noise(0.04, 0.09, 'highpass', 2600, 1400); }
+        break;
+      case 'ultimate':
+        [196, 294, 392, 587, 784].forEach((f, i) => this.tone('sawtooth', f, f * 1.5, 0.35, 0.16, i * 0.07));
+        this.noise(0.7, 0.3, 'lowpass', 1800, 140, 0.05);
+        break;
+      case 'nuke':
+        this.noise(2.6, 0.75, 'lowpass', 2600, 35, 0.1, 0.6);
+        this.tone('sine', 110, 22, 2.2, 0.55, 0.05);
+        this.tone('sawtooth', 70, 18, 2.0, 0.3, 0.2);
+        break;
+      case 'gunship':
+        if (this.gate('gunship', 0.2)) { this.tone('sawtooth', 95, 110, 0.18, 0.08); this.noise(0.16, 0.08, 'lowpass', 520, 260); }
+        break;
+      case 'max_tier':
+        [62, 70, 62, 116, 62, 70, 62, 116].forEach((f, i) => this.tone('sawtooth', f, f * 2.2, 0.28, 0.2, i * 0.18));
+        this.noise(1.6, 0.24, 'lowpass', 420, 110, 0.1);
+        break;
+      case 'alarm':
+        if (this.gate('alarm', 0.4)) { this.tone('square', 780, 980, 0.16, 0.09); this.tone('square', 980, 780, 0.16, 0.09, 0.18); }
+        break;
+      case 'revive':
+        this.noise(0.5, 0.3, 'lowpass', 1600, 180); [440, 660, 880, 1320].forEach((f, i) => this.tone('sine', f, f * 1.2, 0.3, 0.14, i * 0.07));
         break;
       case 'phoenix':
         this.noise(0.9, 0.4, 'lowpass', 1800, 180, 0, 0.7); [440, 660, 880, 1320].forEach((f, i) => this.tone('sine', f, f * 1.5, 0.6, 0.14, i * 0.05));

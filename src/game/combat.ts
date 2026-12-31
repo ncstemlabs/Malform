@@ -179,10 +179,15 @@ const fireOneShot = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, t
   const run = game.run!;
   const slot = run[key];
   const p = game.player;
-  if (slot.mag <= 0) return false;
+  // Extra projectiles (Split Shot / Event Horizon) each consume 1 extra round per shot.
+  const extraProjectiles = Math.max(0, rt.projectiles - (rt.def.projectiles ?? 1));
+  const ammoCost = 1 + extraProjectiles;
+  if (slot.mag < ammoCost) return false;
   const stats = run.stats;
-  const free = Math.random() < stats.ammoFreeChance;
-  if (!free) slot.mag--;
+  const overdrive = run.overdriveTimer > 0;
+  const free = overdrive || Math.random() < stats.ammoFreeChance;
+  if (!free) slot.mag -= ammoCost;
+  const shotDamage = rt.damage * (overdrive ? 1.25 : 1);
   run.shotsFired++;
   slot.recoil = 1;
   slot.muzzleFlash = 1;
@@ -211,7 +216,7 @@ const fireOneShot = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, t
       const extra = i - Math.floor(totalProjectiles / 2);
       a = angle + extra * 0.055 + rand(-0.014, 0.014);
     }
-    const proj = createProjectile(game, mx, my, a, rt.projectileSpeed, rt.damage, rt, { freeShot: free });
+    const proj = createProjectile(game, mx, my, a, rt.projectileSpeed, shotDamage, rt, { freeShot: free });
     if (proj.kind !== 'bullet') proj.trail.push({ x: mx, y: my, a: 1 });
     game.projectiles.push(proj);
   }
@@ -223,7 +228,7 @@ const fireOneShot = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, t
       const count = 12;
       for (let i = 0; i < count; i++) {
         const a = (i / count) * TAU;
-        const proj = createProjectile(game, p.x, p.y, a, rt.projectileSpeed * 0.85, rt.damage * stats.ringShotFrac, rt, {
+        const proj = createProjectile(game, p.x, p.y, a, rt.projectileSpeed * 0.85, shotDamage * stats.ringShotFrac, rt, {
           isRing: true, colorOverride: '#ff7a8c', radiusOverride: 4.4, lifeMul: 0.92,
         });
         proj.pierceLeft = Math.min(proj.pierceLeft, 1);
@@ -247,8 +252,8 @@ const fireOneShot = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, t
   game.audio.shoot(rt.sound);
   if (rt.def.id === 'shotgun' || rt.def.id === 'revolver') game.addShake(rt.def.id === 'shotgun' ? 3.2 : 2);
 
-  // Auto reload after the magazine empties and no burst shots are pending
-  if (slot.mag <= 0 && slot.burstLeft <= 0 && slot.reserve > 0) {
+  // Auto reload when the next shot no longer fits in the magazine.
+  if (slot.mag < ammoCost && slot.burstLeft <= 0 && slot.reserve > 0) {
     startReload(game, key);
   }
   return true;
@@ -257,11 +262,12 @@ const fireOneShot = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, t
 const handleGun = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, target: Enemy | null, angle: number, allowTrigger: boolean, dt: number) => {
   const run = game.run!;
   const slot = run[key];
+  const shotCost = 1 + Math.max(0, rt.projectiles - (rt.def.projectiles ?? 1));
   // Burst continuation
   if (slot.burstLeft > 0) {
     slot.burstTimer -= dt;
     if (!slot.reloading && slot.burstTimer <= 0) {
-      if (slot.mag <= 0) {
+      if (slot.mag < shotCost) {
         slot.burstLeft = 0;
         if (slot.reserve > 0) startReload(game, key);
       } else {
@@ -285,7 +291,7 @@ const handleGun = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, tar
     return;
   }
   if (!allowTrigger || slot.reloading || slot.cooldown > 0) return;
-  if (slot.mag <= 0) {
+  if (slot.mag < shotCost) {
     if (slot.reserve > 0) startReload(game, key);
     return;
   }
@@ -334,6 +340,13 @@ export const updateWeapons = (game: Game, dt: number) => {
   // utility cooldown
   run.utility.cooldown = Math.max(0, run.utility.cooldown - dt);
 
+  // Active slot: V cycles main trigger between guns, melee and utility.
+  if (input.consume('KeyV')) {
+    const next = run.cycleActiveSlot();
+    game.audio.play('click');
+    game.addFloat(p.x, p.y - 52, next === 'gun' ? 'ACTIVE SLOT · GUNS' : next === 'melee' ? 'ACTIVE SLOT · MELEE' : 'ACTIVE SLOT · UTILITY', next === 'gun' ? '#8fe6ff' : next === 'melee' ? '#ffd0a0' : '#ffcf8a', 13);
+  }
+
   // Manual reload: R reloads the selected gun first, then queues the other one automatically.
   if (input.consume('KeyR')) {
     const cur = run.currentGun;
@@ -359,6 +372,9 @@ export const updateWeapons = (game: Game, dt: number) => {
   const primaryRt = run.guns!.primary;
   const secondaryRt = run.guns!.secondary;
   const usingSecondary = run.currentGun === 'secondary';
+  // AUTO-FIRE setting: when off, guns (and active melee/utility slot) only fire while LMB / touch aim is held.
+  const autoFire = game.profile.settings.autoFire;
+  const triggerHeld = autoFire || input.mouseDown;
 
   // Mouse steering: holding LMB focuses fire on the threat closest to the cursor
   const focus = input.mouseDown;
@@ -374,6 +390,35 @@ export const updateWeapons = (game: Game, dt: number) => {
     p.aimAngle += angleDiff(a, p.aimAngle) * Math.min(1, dt * 22);
   }
   const aimAngle = aimTarget ? Math.atan2(aimTarget.y - p.y, aimTarget.x - p.x) : p.aimAngle;
+
+  if (run.activeSlot === 'melee') {
+    // Melee is the active slot: the main trigger swings automatically at the nearest infected in reach.
+    if (triggerHeld) {
+      let nearInReach = false;
+      for (const e of game.enemies) {
+        if (e.dead || e.boss?.invulnerable) continue;
+        if (dist(p.x, p.y, e.x, e.y) - e.radius < run.meleeRt!.reach + 30) { nearInReach = true; break; }
+      }
+      if (nearInReach || input.mouseDown) useMelee(game);
+    }
+    if (run.secondary.burstLeft > 0) handleGun(game, 'secondary', secondaryRt, findNearestTarget(game, secondaryRt.range), p.aimAngle, false, dt);
+    return;
+  }
+  if (run.activeSlot === 'utility') {
+    // Utility is the active slot: the main trigger uses it (grenades at cursor, medkits when hurt, drone when deployed).
+    const uKind = run.utilityRt!.kind;
+    const hasTarget = game.enemies.some((e) => !e.dead && dist(p.x, p.y, e.x, e.y) < run.utilityRt!.range + 80);
+    const wantUse = triggerHeld && (uKind === 'medkit' ? run.health < run.maxHealth - 20 : hasTarget || input.mouseDown || uKind === 'drone');
+    if (wantUse) useUtility(game);
+    if (run.secondary.burstLeft > 0) handleGun(game, 'secondary', secondaryRt, findNearestTarget(game, secondaryRt.range), p.aimAngle, false, dt);
+    return;
+  }
+
+  if (!triggerHeld) {
+    if (run.secondary.burstLeft > 0) handleGun(game, 'secondary', secondaryRt, null, p.aimAngle, false, dt);
+    void stats;
+    return;
+  }
 
   if (!usingSecondary) {
     // Primary auto-fires continuously at the nearest target (cursor only nudges the choice)
@@ -445,6 +490,11 @@ export const useMelee = (game: Game) => {
     game.playerMessage('MELEE RECHARGING', '#9fb1c4');
     return;
   }
+  // Quick-use swing animation on the survivor.
+  p.castTimer = 0.26;
+  p.castDuration = 0.26;
+  p.castKind = 'melee';
+  p.castAngle = 0;
   // Aim at nearest enemy in reach, otherwise the cursor.
   let best: Enemy | null = null;
   let bestD = rt.reach + 70;
@@ -506,6 +556,7 @@ export const useUtility = (game: Game) => {
       return;
     }
     if (slot.charges <= 0) { game.playerMessage('NO MEDKIT CHARGES', '#ff8a7a'); return; }
+    p.castTimer = 0.34; p.castDuration = 0.34; p.castKind = 'utility'; p.castAngle = p.aimAngle;
     slot.charges--;
     slot.cooldown = rt.cooldown;
     const heal = rt.damage;
@@ -537,14 +588,17 @@ export const useUtility = (game: Game) => {
   }
   slot.charges--;
   slot.cooldown = rt.cooldown;
+  p.castTimer = 0.3; p.castDuration = 0.3; p.castKind = 'utility'; p.castAngle = Math.atan2(ty - p.y, tx - p.x);
   if (rt.kind === 'drone') {
     const dr = game.drone;
-    dr.active = true; dr.timer = dr.maxTimer; dr.angle = p.aimAngle + Math.PI / 2; dr.cooldown = 0.2; dr.shotTimer = 0;
+    dr.active = true; dr.timer = 16; dr.maxTimer = 16; dr.angle = p.aimAngle + Math.PI / 2; dr.cooldown = 0.1; dr.shotTimer = 0;
     dr.damage = rt.damage; dr.range = rt.range; dr.fireRate = rt.def.fireRate;
     dr.x = p.x + Math.cos(dr.angle) * 56; dr.y = p.y + Math.sin(dr.angle) * 56;
-    game.spawnShockwave(p.x, p.y, 20, 90, 0.4, '#8ef0ff', 3);
+    game.spawnShockwave(p.x, p.y, 20, 110, 0.45, '#8ef0ff', 4);
+    game.spawnBurst(dr.x, dr.y, 14, '#8ef0ff', 200, 0.5, 'spark');
     game.audio.play('deploy');
-    game.addFloat(p.x, p.y - 38, 'WATCHER ONLINE', '#8ef0ff', 13);
+    game.addFloat(p.x, p.y - 38, 'WATCHER DRONE ONLINE', '#8ef0ff', 14, true);
+    game.ui.toast('Watcher Drone deployed — it orbits you and opens fire for 16 seconds.', 'good', 'drone');
     return;
   }
   const kind: ThrownUtility['kind'] = rt.kind === 'molotov' ? 'molotov' : rt.kind === 'shock_mine' ? 'shock_mine' : 'grenade';
@@ -592,10 +646,14 @@ export const updateDrone = (game: Game, dt: number) => {
     life: 0.75, maxLife: 0.75, color: '#8ef0ff', kind: 'drone', knockback: 24, hitIds: new Set(), isRing: false, chainDepth: 0, trail: [],
     weaponName: 'Watcher Drone', fromDrone: true,
   };
+  // Visible lock-on laser from the drone to its target, plus a bright muzzle flare.
+  game.addArc(dr.x, dr.y, target.x, target.y, 'rgba(142,240,255,0.55)', 1.6, 0.1, 1);
+  game.addFloat(target.x + rand(-6, 6), target.y - target.radius - 6, 'DRONE', '#8ef0ff', 9);
   game.projectiles.push(proj);
   dr.cooldown = 1 / Math.max(0.3, dr.fireRate * stats.fireRateMult);
-  game.spawnBurst(dr.x + Math.cos(a) * 12, dr.y + Math.sin(a) * 12, 2, '#8ef0ff', 90, 0.2, 'muzzle');
-  game.audio.shoot('drone');
+  game.spawnBurst(dr.x + Math.cos(a) * 12, dr.y + Math.sin(a) * 12, 4, '#8ef0ff', 120, 0.25, 'muzzle');
+  game.spawnBurst(dr.x, dr.y, 2, '#d6fbff', 60, 0.2, 'spark');
+  game.audio.play('drone_shot', 0.6);
 };
 
 // ─────────────────────── damage & death ───────────────────────
@@ -605,22 +663,29 @@ export const damagePlayer = (game: Game, amount: number, sx: number, sy: number,
   const p = game.player;
   if (!run || !p.alive || game.state !== 'playing' || p.invuln > 0) return false;
   const stats = run.stats;
+  // Aegis Shield and the Helicopter Gunship make the survivor untouchable.
+  if (run.aegisTimer > 0 || run.gunshipTimer > 0) {
+    if (run.gunshipTimer > 0) return false;
+    game.spawnBurst(p.x, p.y, 4, '#7dffb5', 110, 0.25, 'spark');
+    return false;
+  }
   let dmg = amount;
   if (run.health / run.maxHealth < 0.35 && stats.adrenalineDr > 0) dmg *= 1 - stats.adrenalineDr;
+  dmg *= 1 - clamp(stats.damageReduction, 0, 0.65);
   dmg = Math.max(1, dmg);
 
   // Phoenix Protocol: refuse a lethal hit
   if (dmg >= run.health && stats.phoenix && run.phoenixCooldown <= 0) {
-    run.phoenixCooldown = 45;
-    run.health = Math.max(run.health, Math.round(run.maxHealth * 0.4));
+    run.phoenixCooldown = 60;
+    run.health = Math.max(run.health, Math.round(run.maxHealth * 0.3));
     p.invuln = 1.2;
     p.hurtFlash = 1;
     game.audio.play('phoenix');
     game.addFloat(p.x, p.y - 44, 'PHOENIX PROTOCOL', '#ffc76b', 18, true);
-    game.spawnShockwave(p.x, p.y, 30, 340, 0.7, '#ffb347', 6);
+    game.spawnShockwave(p.x, p.y, 30, 300, 0.7, '#ffb347', 6);
     game.spawnBurst(p.x, p.y, 34, '#ffb347', 360, 0.8, 'flame');
-    game.explodeAt(p.x, p.y, 320, 300, { source: 'phoenix', color: '#ffb347', color2: '#fff1c2', knockback: 300, shake: 12 });
-    game.ui.announce('SECOND WIND', 'PHOENIX PROTOCOL', 'Fatal damage refused. Nova unleashed.', 'gold', 2.4);
+    game.explodeAt(p.x, p.y, 260, 200, { source: 'phoenix', color: '#ffb347', color2: '#fff1c2', knockback: 300, shake: 12 });
+    game.ui.announce('SECOND WIND', 'PHOENIX PROTOCOL', 'Fatal damage refused. Nova unleashed. 60s cooldown.', 'gold', 2.4);
     return true;
   }
 
@@ -670,7 +735,7 @@ export const killEnemy = (game: Game, e: Enemy, opts: { headshot?: boolean; sour
   if (e.kind !== 'egg') run.kills++;
   game.spawnCorpse(e);
   game.spawnBurst(e.x, e.y, e.kind === 'brute' ? 22 : 10, '#8f1e25', e.kind === 'brute' ? 300 : 190, 0.55, 'blood');
-  if (!opts.headshot) game.audio.play('kill');
+  if (!opts.headshot) game.audio.playAt('kill', e.x - game.player.x);
   spawnDrops(game, e, !!opts.headshot);
   game.onEnemyKilled(e, !!opts.headshot);
 };
@@ -682,7 +747,7 @@ export const damageEnemy = (game: Game, e: Enemy, amount: number, opts: DamageOp
   const stats = run.stats;
   const chainDepth = opts.chainDepth ?? 0;
   let dmg = amount;
-  if (e.kind === 'elite' || e.boss || e.def.xpLabel === 'ELITE') dmg *= stats.bossDamageMult;
+  if (e.kind === 'elite' || e.kind === 'hunter' || e.boss || e.def.xpLabel === 'ELITE') dmg *= stats.bossDamageMult;
   const headshot = opts.forceHeadshot || (!!opts.canHeadshot && Math.random() < stats.headshotChance);
   res.headshot = headshot;
   if (headshot) dmg *= stats.headshotDamageMult;

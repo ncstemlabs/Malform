@@ -9,6 +9,12 @@ import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
 import { UPGRADES_BY_ID, rarityWeights, rollUpgradeCards } from '../data/upgrades';
 import type { UpgradeCard } from '../data/upgrades';
 import { getShopItem, getShopView, getResearchView } from '../data/shop';
+import { ULTIMATES } from '../data/ultimates';
+import type { UltimateId } from '../data/ultimates';
+import { GLOBAL_BY_ID, globalBonuses } from '../data/global';
+import { AVATARS } from '../data/avatars';
+import { WEATHER_DEFS } from '../systems/weather';
+import { NIGHTMARE_CAP } from '../systems/difficulty';
 import { buildWorld, districtAt, type WorldData } from '../world/world';
 import { createWorldCanvas, drawWorldBase } from '../world/renderer';
 import { renderLighting, type DynamicLight } from '../world/lighting';
@@ -64,6 +70,9 @@ export interface RunSummary {
 }
 
 export type ShopReturn = 'menu' | 'run' | 'dead';
+
+/** Seconds the survivor spends climbing into the Helicopter Gunship before it takes off and fires. */
+export const GUNSHIP_BOARD_TIME = 0.9;
 
 export class Game {
   world: WorldData;
@@ -134,6 +143,17 @@ export class Game {
   private messageCooldown = 0;
   streak = 0;
   streakTimer = 0;
+  lastKillAt = 0;
+  streakBest = 0;
+  streakLostAt = 0;
+  ultFlash = 0;
+  nukeFlash = 0;
+  aegisPulse = 0;
+  maxTierAnnounced = false;
+  maxTierTimer = 0;
+  maxBossIndex = 0;
+  orbitalTick = 0;
+  singTick = 0;
 
   constructor(profile?: Profile) {
     this.profile = profile ?? loadProfile();
@@ -355,6 +375,17 @@ export class Game {
     this.runFinalized = false;
     this.streak = 0;
     this.streakTimer = 0;
+    this.lastKillAt = 0;
+    this.streakBest = 0;
+    this.streakLostAt = 0;
+    this.ultFlash = 0;
+    this.nukeFlash = 0;
+    this.aegisPulse = 0;
+    this.maxTierAnnounced = false;
+    this.maxTierTimer = 0;
+    this.maxBossIndex = 0;
+    this.orbitalTick = 0;
+    this.singTick = 0;
     this.weather.reset();
     this.difficulty.reset();
     this.ui.hideWeatherAlert();
@@ -392,6 +423,9 @@ export class Game {
     this.ui.hideOverlay();
     this.ui.showHud(true);
     this.ui.hideBossCinematic();
+    if (this.run.hardcore) {
+      this.ui.toast('HARDCORE MODE ACTIVE — enemies hit harder, spawn faster and drop more coins.', 'danger', 'skull');
+    }
     // First infected appear just outside the opening circle, slow and sparse.
     for (let i = 0; i < 5; i++) {
       const pos = findSpawnPosition(this, { x: this.player.x, y: this.player.y, min: 370, max: 520 });
@@ -557,7 +591,10 @@ export class Game {
       this.enterMenu();
     } else if (this.shopReturn === 'dead') {
       this.state = 'dead';
-      this.ui.showDeath(this.summary!, this.profile);
+      const dyingRun = this.run;
+      const canRevive = !!dyingRun && dyingRun.mode === 'normal' && dyingRun.health <= 0;
+      if (canRevive && !this.summary) this.summary = this.peekSummary();
+      this.ui.showDeath(this.summary!, this.profile, { canRevive, reviveCost: this.reviveCost(), coins: this.profile.coins, reviveCount: dyingRun?.reviveCount ?? 0 });
     } else {
       this.state = 'playing';
       this.ui.hideOverlay();
@@ -566,14 +603,14 @@ export class Game {
   }
 
   exitToMenu() {
-    if (this.run && !this.runFinalized) this.finalizeRun(false);
+    if (this.run && !this.runFinalized) this.finalizeRun(this.state === 'dead' || (this.run.mode === 'normal' && this.run.health <= 0));
     this.run = null;
     this.runFinalized = false;
     this.enterMenu();
   }
 
   restartRun() {
-    if (this.run && !this.runFinalized) this.finalizeRun(false);
+    if (this.run && !this.runFinalized) this.finalizeRun(this.state === 'dead' || (this.run.mode === 'normal' && this.run.health <= 0));
     this.tutorial = null;
     this.startRun();
   }
@@ -609,6 +646,15 @@ export class Game {
     if (!CHARMS[id] || !this.profile.unlockedCharms.includes(id)) return;
     if (this.profile.equippedCharm === id) return;
     this.profile.equippedCharm = id;
+    this.saveNow();
+    this.audio.play('click');
+    this.ui.showLoadout();
+  }
+
+  equipAvatar(id: string) {
+    if (!AVATARS[id]) return;
+    if (this.profile.avatar === id) return;
+    this.profile.avatar = id;
     this.saveNow();
     this.audio.play('click');
     this.ui.showLoadout();
@@ -714,18 +760,49 @@ export class Game {
     }
     this.profile.coins -= view.price;
     this.audio.unlock();
-    const activeRun = inRunShop && run && (run.mode === 'normal' || run.mode === 'tutorial');
+    const activeRun = !!run && !this.runFinalized && (run.mode === 'normal' || run.mode === 'tutorial');
     if (item.weaponId) {
       const def = WEAPONS[item.weaponId];
-      if (!this.profile.unlockedWeapons.includes(item.weaponId)) this.profile.unlockedWeapons.push(item.weaponId);
+      const alreadyOwned = this.profile.unlockedWeapons.includes(item.weaponId);
+      if (!alreadyOwned) this.profile.unlockedWeapons.push(item.weaponId);
       this.profile.loadout[def.slot] = item.weaponId;
-      this.audio.play('upgrade_pick');
-      if (inRunShop && run && (run.mode === 'normal' || run.mode === 'tutorial')) {
+      this.audio.play(alreadyOwned ? 'click' : 'upgrade_pick');
+      if (activeRun && run) {
         run.equipWeapon(item.weaponId);
-        this.ui.toast(`${def.name} delivered and equipped in your ${def.slot} slot.`, 'good', 'check');
+        this.ui.toast(alreadyOwned ? `${def.name} equipped in your ${def.slot} slot.` : `${def.name} delivered and equipped in your ${def.slot} slot.`, 'good', 'check');
       } else {
-        this.ui.toast(`Unlocked ${def.name}. Equipped in your ${def.slot} slot.`, 'good', 'check');
+        this.ui.toast(alreadyOwned ? `${def.name} equipped in your ${def.slot} slot.` : `Unlocked ${def.name}. Equipped in your ${def.slot} slot.`, 'good', 'check');
       }
+    } else if (item.ultimateId) {
+      const u = ULTIMATES[item.ultimateId as UltimateId];
+      if (!u) {
+        this.profile.coins += view.price;
+        return false;
+      }
+      const alreadyOwned = this.profile.unlockedUltimates.includes(u.id);
+      if (!alreadyOwned) this.profile.unlockedUltimates.push(u.id);
+      this.profile.equippedUltimate = u.id;
+      if (activeRun && run) {
+        run.ultimateId = u.id;
+        run.ultCharge = Math.min(run.ultCharge, u.cost);
+      }
+      this.audio.play(alreadyOwned ? 'click' : 'upgrade_pick');
+      this.ui.toast(alreadyOwned ? `${u.name} equipped as your ultimate.` : `Unlocked and equipped ultimate: ${u.name}. Press F when the bar is full.`, 'good', 'lightning');
+    } else if (item.globalId) {
+      const gd = GLOBAL_BY_ID[item.globalId];
+      const rank = gd ? Math.max(0, Math.floor(this.profile.globalUpgrades[gd.id] ?? 0)) : 0;
+      if (!gd || rank >= gd.maxRank || this.profile.coins < view.price) {
+        this.profile.coins += view.price;
+        this.audio.play('error');
+        return false;
+      }
+      this.profile.globalUpgrades[gd.id] = rank + 1;
+      if (run) {
+        run.globals = globalBonuses(this.profile.globalUpgrades);
+        run.recompute(false);
+      }
+      this.audio.play('upgrade_pick');
+      this.ui.toast(`${gd.name} rank ${rank + 1} / ${gd.maxRank} — permanent bonus applied to every run.`, 'good', 'check');
     } else if (item.id === 'training:headshot') {
       if (this.profile.headshotTraining < 10) {
         this.profile.headshotTraining++;
@@ -885,6 +962,7 @@ export class Game {
       for (const b of bosses) st.bossKills[b] = (st.bossKills[b] ?? 0) + 1;
       st.headshots += run.headshots;
       st.upgradesPicked += run.upgradeHistory.length;
+      st.ultimatesUsed += run.ultimatesUsed;
     }
     const summary: RunSummary = {
       mode: run.mode,
@@ -909,17 +987,321 @@ export class Game {
     return summary;
   }
 
+  // ─────────────── ultimates, revives, navigation helpers ───────────────
+
+  /** Exponential coin price for the next revive in the current run. */
+  reviveCost(): number {
+    const run = this.run;
+    if (!run || run.mode === 'tutorial') return 0;
+    const base = 5000 * Math.pow(2.7, run.reviveCount) * (run.hardcore ? 1.5 : 1);
+    const discounted = base * (1 - clamp(run.stats.reviveDiscount, 0, 0.7));
+    return Math.max(100, Math.round(discounted / 100) * 100);
+  }
+
+  reviveRun() {
+    const run = this.run;
+    if (!run || this.state !== 'dead' || run.mode === 'tutorial') return;
+    const cost = this.reviveCost();
+    if (this.profile.coins < cost) {
+      this.audio.play('error');
+      this.ui.toast(`Need ${(cost - this.profile.coins).toLocaleString('en-US')} more coins to revive.`, 'warn');
+      return;
+    }
+    this.profile.coins -= cost;
+    run.reviveCount++;
+    run.addUltCharge(15, 'revive');
+    this.profile.stats.revives = (this.profile.stats.revives ?? 0) + 1;
+    run.health = Math.round(run.maxHealth * 0.55);
+    this.player.alive = true;
+    this.player.invuln = 2.8;
+    this.player.hurtFlash = 0;
+    this.enemyProjectiles = [];
+    for (const e of this.enemies.slice()) {
+      if (e.dead) continue;
+      if (dist(this.player.x, this.player.y, e.x, e.y) > 380 + e.radius) continue;
+      if (e.boss) {
+        if (!e.boss.invulnerable) this.damageEnemy(e, 900, { source: 'explosion', canHeadshot: false, hitX: e.x, hitY: e.y, weaponName: 'Revive Pulse' });
+      } else {
+        this.damageEnemy(e, 1e9, { source: 'explosion', canHeadshot: false, hitX: e.x, hitY: e.y, weaponName: 'Revive Pulse' });
+      }
+    }
+    this.spawnShockwave(this.player.x, this.player.y, 30, 420, 0.8, '#7dffb5', 8);
+    this.spawnBurst(this.player.x, this.player.y, 40, '#7dffb5', 360, 0.9, 'heal');
+    this.audio.play('revive');
+    this.addFloat(this.player.x, this.player.y - 52, `REVIVED · ${run.reviveCount}`, '#7dffb5', 20, true);
+    this.summary = null;
+    this.state = 'playing';
+    this.resetInput();
+    this.ui.hideOverlay();
+    this.ui.showHud(true);
+    this.ui.announce('BACK IN THE FIGHT', 'REVIVED', `Revive ${run.reviveCount} paid · next revive costs more.`, 'gold', 2.8);
+    this.markDirty();
+    this.saveNow();
+  }
+
+  private ultimateTarget(): { x: number; y: number } {
+    const zoom = this.cam.zoom;
+    return {
+      x: clamp(this.cam.x + (this.input.mouseX - this.screenW / 2) / zoom, 60, this.world.w - 60),
+      y: clamp(this.cam.y + (this.input.mouseY - this.screenH / 2) / zoom, 60, this.world.h - 60),
+    };
+  }
+
+  useUltimate() {
+    const run = this.run;
+    if (!run || this.state !== 'playing' || run.mode === 'tutorial') return;
+    if (run.ultActive > 0) return;
+    const def = run.ultimateDef;
+    if (run.ultCharge < def.cost) {
+      this.audio.play('error');
+      this.playerMessage(`ULTIMATE CHARGING — ${Math.floor((run.ultCharge / def.cost) * 100)}%`, '#9fb1c4');
+      return;
+    }
+    const p = this.player;
+    run.ultCharge = 0;
+    run.ultActive = def.duration;
+    run.ultActiveMax = def.duration;
+    run.ultimatesUsed++;
+    this.ultFlash = 1;
+    this.audio.unlock();
+    this.audio.play(def.id === 'nuke' ? 'nuke' : 'ultimate');
+    this.addShake(def.id === 'nuke' ? 24 : 10);
+    this.ui.announce('ULTIMATE DEPLOYED', def.name.toUpperCase(), def.tagline, 'gold', 3);
+    this.addFloat(p.x, p.y - 62, def.name.toUpperCase(), def.color, 22, true);
+    this.spawnShockwave(p.x, p.y, 26, 260, 0.6, def.color, 6);
+    this.spawnBurst(p.x, p.y, 30, def.color, 320, 0.7, 'flame');
+    const target = this.ultimateTarget();
+
+    switch (def.id) {
+      case 'overdrive':
+        run.overdriveTimer = def.duration;
+        break;
+      case 'gunship':
+        run.gunshipTimer = def.duration;
+        run.gunshipX = p.x;
+        run.gunshipY = p.y - 46;
+        run.gunshipAngle = 0;
+        run.gunshipFire = 0.1;
+        this.audio.play('gunship');
+        break;
+      case 'aegis':
+        run.aegisTimer = def.duration;
+        this.aegisPulse = 0.25;
+        run.health = Math.min(run.maxHealth, run.health + Math.round(run.maxHealth * 0.25));
+        break;
+      case 'timefreeze':
+        run.timeFreezeTimer = def.duration;
+        for (const e of this.enemies) {
+          if (e.dead) continue;
+          if (e.boss) e.stunTimer = Math.max(e.stunTimer, Math.min(2.4, def.duration * 0.3));
+          else e.stunTimer = Math.max(e.stunTimer, def.duration);
+          e.slowTimer = Math.max(e.slowTimer, def.duration);
+          e.slowFactor = 0.2;
+        }
+        this.spawnShockwave(p.x, p.y, 30, 950, 1.1, '#9fd8ff', 8);
+        break;
+      case 'napalm': {
+        const count = 12;
+        for (let i = 0; i < count; i++) {
+          const a = (i / count) * TAU;
+          const rr = 130 + (i % 2) * 150;
+          const x = clamp(target.x + Math.cos(a) * rr, 60, this.world.w - 60);
+          const y = clamp(target.y + Math.sin(a) * rr, 60, this.world.h - 60);
+          const dps = 150 + run.stats.damageMult * 60;
+          this.fireZones.push({
+            x, y, radius: 96, timer: def.duration, maxTimer: def.duration, tickTimer: 0.05, dps, tickDamage: dps * 0.25, flameTimer: 0, seed: rand(0, 100),
+          });
+          this.spawnExplosionFx(x, y, 96, '#ff7a3c', '#ffe0a0', 0.5);
+        }
+        this.audio.play('explosion', 0.8);
+        break;
+      }
+      case 'orbital':
+        run.orbitalTimer = def.duration;
+        run.orbitalX = target.x;
+        run.orbitalY = target.y;
+        this.orbitalTick = 0;
+        this.spawnShockwave(target.x, target.y, 20, 260, 0.6, '#ffe38a', 6);
+        break;
+      case 'singularity':
+        run.singularityTimer = def.duration;
+        run.singularityX = target.x;
+        run.singularityY = target.y;
+        this.singTick = 0;
+        this.spawnShockwave(target.x, target.y, 360, 40, 0.7, '#c08bff', 6);
+        break;
+      case 'nuke': {
+        this.nukeFlash = 1;
+        this.spawnShockwave(p.x, p.y, 40, 1700, 1.3, '#fff1c2', 12);
+        this.spawnShockwave(p.x, p.y, 20, 1200, 1.0, '#ff5e4a', 8);
+        for (let i = 0; i < 10; i++) {
+          const a = rand(0, TAU);
+          const rr = rand(120, 620);
+          const x = clamp(p.x + Math.cos(a) * rr, 60, this.world.w - 60);
+          const y = clamp(p.y + Math.sin(a) * rr, 60, this.world.h - 60);
+          this.spawnExplosionFx(x, y, rand(140, 240), '#ffb347', '#fff6da', 0.9);
+        }
+        for (const e of this.enemies.slice()) {
+          if (e.dead || e.boss?.invulnerable) continue;
+          if (e.boss) {
+            const dmg = Math.round(e.maxHp * 0.35 + 2600 + run.stats.damageMult * 400);
+            this.damageEnemy(e, dmg, { source: 'explosion', canHeadshot: false, hitX: e.x, hitY: e.y, weaponName: 'The Nuke' });
+          } else {
+            this.addFloat(e.x, e.y - e.radius, 'VAPORIZED', '#fff1c2', 15, true);
+            this.damageEnemy(e, 1e9, { source: 'explosion', canHeadshot: false, quiet: true, hitX: e.x, hitY: e.y, weaponName: 'The Nuke' });
+          }
+        }
+        this.addShake(24);
+        break;
+      }
+    }
+    this.markDirty();
+  }
+
+  /** Runs active ultimate effects and decays every ultimate timer. */
+  private updateUltimates(dt: number) {
+    const run = this.run;
+    if (!run) return;
+    this.ultFlash = Math.max(0, this.ultFlash - dt * 1.6);
+    this.nukeFlash = Math.max(0, this.nukeFlash - dt * 0.9);
+    if (run.ultActive > 0) run.ultActive = Math.max(0, run.ultActive - dt);
+    if (run.overdriveTimer > 0) run.overdriveTimer = Math.max(0, run.overdriveTimer - dt);
+    if (run.aegisTimer > 0) {
+      run.aegisTimer = Math.max(0, run.aegisTimer - dt);
+      this.aegisPulse -= dt;
+      if (this.aegisPulse <= 0) {
+        this.aegisPulse = 1;
+        const p = this.player;
+        this.spawnShockwave(p.x, p.y, 30, 210, 0.5, '#7dffb5', 5);
+        this.explodeAt(p.x, p.y, 200, 180 + run.stats.damageMult * 60, { source: 'shock', color: '#7dffb5', color2: '#eafff3', knockback: 160, shake: 3, intensity: 0.5 });
+      }
+    }
+    if (run.timeFreezeTimer > 0) {
+      run.timeFreezeTimer = Math.max(0, run.timeFreezeTimer - dt);
+      for (const e of this.enemies) {
+        if (e.dead || e.boss) continue;
+        e.stunTimer = Math.max(e.stunTimer, 0.3);
+      }
+    }
+    if (run.gunshipTimer > 0) {
+      const p = this.player;
+      run.gunshipTimer = Math.max(0, run.gunshipTimer - dt);
+      const elapsed = run.ultActiveMax - run.gunshipTimer;
+      if (elapsed < GUNSHIP_BOARD_TIME) {
+        // Boarding: the gunship drops low, the winch rope lowers and the survivor climbs in before takeoff.
+        run.gunshipX += (p.x - run.gunshipX) * Math.min(1, dt * 7);
+        run.gunshipY += ((p.y - 62) - run.gunshipY) * Math.min(1, dt * 7);
+        run.gunshipFire = 0.1;
+      } else {
+        run.gunshipAngle += dt * 1.6;
+        const tx = p.x + Math.cos(run.gunshipAngle) * 64;
+        const ty = p.y - 118 + Math.sin(run.gunshipAngle * 1.3) * 24;
+        run.gunshipX += (tx - run.gunshipX) * Math.min(1, dt * 5);
+        run.gunshipY += (ty - run.gunshipY) * Math.min(1, dt * 5);
+        run.gunshipFire -= dt;
+        if (run.gunshipFire <= 0) {
+          let best: Enemy | null = null;
+          let bestD = 720;
+          for (const e of this.enemies) {
+            if (e.dead || e.boss?.invulnerable) continue;
+            const d = dist(run.gunshipX, run.gunshipY, e.x, e.y);
+            if (d < bestD) { bestD = d; best = e; }
+          }
+          if (best) {
+            run.gunshipFire = 0.07;
+            const a = Math.atan2(best.y - run.gunshipY, best.x - run.gunshipX);
+            this.addArc(run.gunshipX + Math.cos(a) * 26, run.gunshipY + Math.sin(a) * 26, best.x, best.y, '#8ef0ff', 3.4, 0.12, 4);
+            this.spawnBurst(run.gunshipX + Math.cos(a) * 34, run.gunshipY + Math.sin(a) * 34, 5, '#ffe9a8', 160, 0.22, 'muzzle');
+            this.explodeAt(best.x, best.y, 78, 150 + run.stats.damageMult * 110, { source: 'explosion', color: '#8ef0ff', color2: '#fff1c2', knockback: 90, shake: 1.5, intensity: 0.45 });
+            this.audio.play('gunship', 0.7);
+            this.audio.playAt('explosion', best.x - p.x, 0.5);
+            run.addUltCharge(0.08, 'kill');
+          } else {
+            run.gunshipFire = 0.12;
+          }
+        }
+        if (run.gunshipTimer <= 0) {
+          this.player.invuln = Math.max(this.player.invuln, 1.2);
+          this.addFloat(p.x, p.y - 52, 'GUNSHIP EXTRACTED', '#8ef0ff', 15, true);
+          this.spawnShockwave(p.x, p.y, 20, 160, 0.4, '#8ef0ff', 4);
+        }
+      }
+    }
+    if (run.orbitalTimer > 0) {
+      run.orbitalTimer = Math.max(0, run.orbitalTimer - dt);
+      this.orbitalTick -= dt;
+      if (this.orbitalTick <= 0) {
+        this.orbitalTick = 0.12;
+        const x = run.orbitalX;
+        const y = run.orbitalY;
+        this.spawnShockwave(x, y, 30, 190, 0.25, '#ffe38a', 5);
+        this.spawnBurst(x, y, 6, '#fff1c2', 220, 0.3, 'flame');
+        this.addShake(3);
+        for (const e of this.enemies.slice()) {
+          if (e.dead || e.boss?.invulnerable) continue;
+          const d = dist(x, y, e.x, e.y) - e.radius * 0.5;
+          if (d > 200) continue;
+          const falloff = clamp(1 - 0.4 * Math.max(0, d) / 200, 0.6, 1);
+          this.damageEnemy(e, (150 + run.stats.damageMult * 190) * falloff, { source: 'explosion', canHeadshot: false, hitX: e.x, hitY: e.y, quiet: false, weaponName: 'Orbital Lance' });
+        }
+      }
+    }
+    if (run.singularityTimer > 0) {
+      run.singularityTimer = Math.max(0, run.singularityTimer - dt);
+      const x = run.singularityX;
+      const y = run.singularityY;
+      for (const e of this.enemies) {
+        if (e.dead || e.boss?.invulnerable) continue;
+        const dx = x - e.x;
+        const dy = y - e.y;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d > 560) continue;
+        const pull = (e.boss ? 60 : 260) * dt * (1 - d / 720);
+        e.knockVx += (dx / d) * pull * 6;
+        e.knockVy += (dy / d) * pull * 6;
+      }
+      this.singTick -= dt;
+      if (this.singTick <= 0) {
+        this.singTick = 0.25;
+        this.spawnShockwave(x, y, 70, 40, 0.25, '#c08bff', 3);
+      }
+      if (run.singularityTimer <= 0) {
+        this.explodeAt(x, y, 430, 800 + run.stats.damageMult * 500, { source: 'explosion', color: '#c08bff', color2: '#f3e3ff', knockback: 300, shake: 16, intensity: 1.2 });
+        this.spawnShockwave(x, y, 30, 520, 0.7, '#c08bff', 8);
+        this.audio.play('explosion', 1.2);
+      }
+    }
+  }
+
   onPlayerDeath() {
     if (this.state === 'dead') return;
     const run = this.run;
-    if (run) run.kills = run.kills;
     this.audio.play('death');
-    this.finalizeRun(true);
     this.state = 'dead';
     this.resetInput();
     this.ui.hideTutorial();
     this.audio.setAmbience(this.profile.settings.ambienceVolume, 0.15, 0.3);
-    this.ui.showDeath(this.summary!, this.profile);
+    if (!run || run.mode === 'tutorial') {
+      this.finalizeRun(true);
+      this.ui.showDeath(this.summary!, this.profile, { canRevive: false, reviveCost: 0, coins: this.profile.coins, reviveCount: 0 });
+      return;
+    }
+    // Normal runs can revive with coins: stats are finalized only if the survivor leaves the death screen.
+    this.summary = this.peekSummary();
+    this.ui.showDeath(this.summary, this.profile, { canRevive: true, reviveCost: this.reviveCost(), coins: this.profile.coins, reviveCount: run.reviveCount });
+  }
+
+  /** Builds a death-screen summary without touching permanent statistics. */
+  private peekSummary(): RunSummary {
+    const run = this.run!;
+    return {
+      mode: run.mode, time: run.elapsed, kills: run.kills, headshots: run.headshots, coinsEarned: run.coinsEarned,
+      headsEarned: run.headsEarned, charmsCollected: Math.floor(run.charmsCollected), bossesDefeated: run.bossKills.slice(),
+      bossNames: run.bossKills.map((b) => BOSS_DEFS[b].name), upgrades: run.summaryUpgrades(),
+      newBest: run.elapsed > this.profile.stats.bestTime && run.elapsed > 15, bestTime: this.profile.stats.bestTime,
+      damageDealt: Math.round(run.damageDealt), damageTaken: Math.round(run.damageTaken), level: run.charmLevel,
+      survivedTutorial: false,
+    };
   }
 
   // ─────────────── callbacks from combat / bosses ───────────────
@@ -934,18 +1316,39 @@ export class Game {
       onTutorialEnemyKilled(this, e);
       return;
     }
-    // Kill streak: chained kills pay a small bonus every 5 in a row. The bonus is capped so it cannot inflate the bank.
-    this.streak++;
-    this.streakTimer = 3.2;
-    if (this.streak % 5 === 0) {
-      const bonus = Math.min(25, 5 + Math.floor(this.streak / 5));
+    this.registerStreakKill(headshot);
+  }
+
+  /** Time-aware killstreak + ultimate charge shared by normal kills and boss kills. */
+  private registerStreakKill(headshot: boolean) {
+    const run = this.run;
+    if (!run || run.mode === 'tutorial') return;
+    const gap = Math.max(0, run.elapsed - this.lastKillAt);
+    this.lastKillAt = run.elapsed;
+    this.streakTimer = 6;
+    const speedTier = gap <= 0.35 ? 3 : gap <= 1.2 ? 2 : gap <= 2.8 ? 1 : gap <= 5 ? 0 : -1;
+    const points = 1 + Math.max(0, speedTier);
+    const before = this.streak;
+    this.streak += points;
+    if (this.streak > this.streakBest) this.streakBest = this.streak;
+    // Ultimate charge: every kill, plus extra for streak speed and headshots.
+    run.addUltCharge(0.32, 'kill');
+    run.addUltCharge(points * (0.2 + this.streak / 500), 'streak');
+    if (headshot) run.addUltCharge(0.18, 'headshot');
+    // Streak milestones pay a small capped coin bonus. The faster the chain, the more often milestones land.
+    const beforeTier = Math.floor(before / 20);
+    const afterTier = Math.floor(this.streak / 20);
+    if (afterTier > beforeTier) {
+      const bonus = Math.min(90, 10 + afterTier * 6);
       this.profile.coins += bonus;
       run.coinsEarned += bonus;
-      this.addFloat(this.player.x, this.player.y - 68, `KILL STREAK ×${this.streak}   +${bonus} COINS`, '#ffd76a', 18, true);
-      this.spawnShockwave(this.player.x, this.player.y, 22, 130, 0.5, '#ffd76a', 3);
-      this.spawnBurst(this.player.x, this.player.y, 12, '#ffd76a', 180, 0.5, 'spark');
+      this.addFloat(this.player.x, this.player.y - 68, `KILLSTREAK ×${this.streak}   +${bonus} COINS`, '#ffd76a', 18, true);
+      this.spawnShockwave(this.player.x, this.player.y, 22, 150, 0.5, '#ffd76a', 3);
+      this.spawnBurst(this.player.x, this.player.y, 14, '#ffd76a', 200, 0.5, 'spark');
       this.audio.play('coin');
       this.markDirty();
+    } else if (speedTier >= 2 && this.streak % 5 === 0) {
+      this.addFloat(this.player.x, this.player.y - 56, `KILLSTREAK ×${this.streak}`, '#ffb347', 14, true);
     }
   }
 
@@ -953,7 +1356,9 @@ export class Game {
     // The training simulation stays quiet; weather events start once the real run begins.
     if (this.run?.mode === 'tutorial') return;
     this.ui.showWeatherAlert(kind);
-    if (this.state === 'playing') this.audio.play('weather_alert');
+    const def = WEATHER_DEFS[kind];
+    this.ui.announce('WEATHER EVENT', def.label.toUpperCase(), def.effect, 'info', 2.8);
+    if (this.state === 'playing' || this.state === 'paused') this.audio.play('weather_alert');
   }
 
   /** Thunderstorm strikes: lightning hits up to two infected near the survivor. */
@@ -1014,12 +1419,13 @@ export class Game {
     this.bossDefeatedCount++;
     // Unique boss boon (once per run per boss)
     const run = this.run;
+    this.registerStreakKill(false);
+    if (run) run.addUltCharge(10, 'boss');
     let boonGained = '';
     if (run && !run.modifiers.bossBoons.includes(b.id)) {
       run.modifiers.bossBoons.push(b.id);
       if (b.id === 'origin') run.modifiers.secondChances += 1;
       run.recompute(false);
-      if (b.id === 'colossus') run.health = Math.min(run.maxHealth, run.health + 30);
       boonGained = b.def.boon;
     }
     const rewards = spawnBossRewards(this, e);
@@ -1046,6 +1452,14 @@ export class Game {
     const d = BOSS_DEFS[bossId];
     const near = findSpawnPosition(this, { x: this.player.x, y: this.player.y, min: 390, max: 470 });
     const boss = spawnBossEnemy(this, bossId, near.x, near.y, cycle);
+    // Bosses scale with run time, Hardcore mode, MAXIMUM tier and revive count so they never melt instantly.
+    const hpScale = (1 + Math.min(2.6, (this.run?.elapsed ?? 0) / 1200 * 1.5))
+      * (this.run?.hardcore ? 1.45 : 1)
+      * (this.difficulty.current.maxTier ? 1.3 : 1)
+      * (1 + (this.run?.reviveCount ?? 0) * 0.1);
+    boss.maxHp = Math.round(boss.maxHp * hpScale);
+    boss.hp = boss.maxHp;
+    boss.damage *= (this.run?.hardcore ? 1.25 : 1) * (this.difficulty.current.maxTier ? 1.2 : 1);
     this.spawnPortalFx(boss.x, boss.y, d.accent);
     this.spawnShockwave(boss.x, boss.y, 30, boss.radius * 3.4, 0.9, d.accent, 6);
     this.spawnBurst(boss.x, boss.y, 36, d.accent, 360, 0.9, 'flame');
@@ -1084,11 +1498,41 @@ export class Game {
         }
       }
     }
-    // Boss schedule (waits if a boss is still alive)
+    // Boss schedule: fires on time OR kill count. Normally waits while a boss is alive; MAXIMUM lets packs overlap.
     const entry = bossEntryAt(this.bossScheduleIndex);
-    if (run.elapsed >= entry.time && !currentBoss(this)) {
+    const aliveBosses = this.enemies.reduce((a, e) => a + (e.boss && !e.dead ? 1 : 0), 0);
+    const bossCap = diff.maxTier ? 4 : 1;
+    if ((run.elapsed >= entry.time || run.kills >= entry.kills) && aliveBosses < bossCap) {
       this.bossScheduleIndex++;
       this.spawnBossEncounter(entry.boss, entry.cycle);
+    }
+    // MAXIMUM: continuous boss packs, Elite Hunters and Sentry Turrets around the survivor.
+    if (diff.maxTier) {
+      this.maxTierTimer -= dt;
+      if (this.maxTierTimer <= 0) {
+        this.maxTierTimer = 34;
+        const bossesAlive = this.enemies.reduce((a, e) => a + (e.boss && !e.dead ? 1 : 0), 0);
+        if (bossesAlive < 4) {
+          const bossId = BOSS_ORDER[this.maxBossIndex % BOSS_ORDER.length];
+          const cycle = 2 + Math.floor(this.maxBossIndex / BOSS_ORDER.length);
+          this.maxBossIndex++;
+          this.spawnBossEncounter(bossId, cycle);
+          if (bossesAlive < 2) {
+            const second = BOSS_ORDER[(this.maxBossIndex + 1) % BOSS_ORDER.length];
+            this.maxBossIndex++;
+            this.spawnBossEncounter(second, cycle);
+          }
+        }
+        for (let i = 0; i < 3; i++) {
+          const pos = findSpawnPosition(this, { x: this.player.x, y: this.player.y, min: 380, max: 620 });
+          const h = spawnEnemy(this, 'hunter', pos.x, pos.y, { summoned: true });
+          h.spawnGrace = 0.5;
+        }
+        for (let i = 0; i < 2; i++) {
+          const pos = findSpawnPosition(this, { x: this.player.x, y: this.player.y, min: 320, max: 560 });
+          spawnEnemy(this, 'turret', pos.x, pos.y, { summoned: true });
+        }
+      }
     }
   }
 
@@ -1173,7 +1617,16 @@ export class Game {
       threat += e.boss ? 4 : e.kind === 'elite' ? 2 : e.kind === 'screamer' ? 1.4 : 1;
     }
     const pressure = run.mode === 'normal' ? clamp(threat / Math.max(6, this.difficulty.current.maxEnemies * 0.9), 0, 1) : 0;
-    this.difficulty.update(dt, run.elapsed, pressure, bossActive);
+    this.difficulty.update(dt, run.elapsed, pressure, bossActive, run.kills, run.hardcore);
+    if (this.difficulty.current.maxTier && !this.maxTierAnnounced) {
+      this.maxTierAnnounced = true;
+      this.maxTierTimer = 1.6;
+      this.maxBossIndex = 0;
+      this.audio.play('max_tier');
+      this.addShake(18);
+      this.ui.announce('MAXIMUM THREAT', 'DANGER 100% · MAXIMUM', 'Nightmare cap broken. Boss packs, elite hunters and sentry turrets inbound.', 'danger', 4.2);
+      this.ui.toast('MAXIMUM DIFFICULTY reached — multiple bosses, Elite Hunters and Sentry Turrets are spawning.', 'danger', 'skull');
+    }
     const struck = this.weather.update(dt);
     if (struck) this.audio.play('thunder');
     const weatherEvent = this.weather.takeEvent();
@@ -1181,8 +1634,14 @@ export class Game {
     if (struck && run.mode === 'normal') this.strikeLightning();
     if (this.streakTimer > 0) {
       this.streakTimer -= dt;
-      if (this.streakTimer <= 0) this.streak = 0;
+      if (this.streakTimer <= 0) {
+        this.streakTimer = 0;
+        if (this.streak > 0) this.streakLostAt = this.time;
+        this.streak = 0;
+      }
     }
+    this.updateUltimates(dt);
+    if (this.state !== 'playing') return;
     this.audio.setAmbience(this.profile.settings.ambienceVolume, this.weather.params.rain, this.weather.params.fog);
 
     updatePlayer(this, dt);
@@ -1231,6 +1690,11 @@ export class Game {
       case 'playing':
         if (inp.consume('Escape') || inp.consume('KeyP')) this.pauseGame();
         else if (inp.consume('KeyB')) this.openShopInRun();
+        else if (inp.consume('KeyF') || inp.consume('Numpad0')) this.useUltimate();
+        else if (inp.consume('KeyT')) {
+          this.setSetting('autoFire', !this.profile.settings.autoFire);
+          this.ui.toast(this.profile.settings.autoFire ? 'AUTO-FIRE ON' : 'AUTO-FIRE OFF — hold LMB / touch aim to fire', 'info', 'fire');
+        }
         break;
       case 'paused':
         if (inp.consume('Escape') || inp.consume('KeyP')) this.resumeGame();
@@ -1255,6 +1719,9 @@ export class Game {
       case 'tutorialComplete':
         if (inp.consume('Enter')) this.startRun();
         break;
+      case 'briefing':
+        if (inp.consume('Enter') || inp.consume('NumpadEnter')) this.continueTutorialBrief();
+        break;
       case 'dead':
         if (inp.consume('Enter')) this.restartRun();
         break;
@@ -1266,7 +1733,17 @@ export class Game {
   isGameplayVisible(): boolean {
     if (!this.run) return false;
     if (this.state === 'settings') return this.settingsReturn !== 'menu';
-    return this.state === 'playing' || this.state === 'paused' || this.state === 'upgrade' || this.state === 'dead' || this.state === 'tutorialComplete' || (this.state === 'shop' && this.shopReturn !== 'menu');
+    return this.state === 'playing' || this.state === 'paused' || this.state === 'upgrade' || this.state === 'briefing' || this.state === 'dead' || this.state === 'tutorialComplete' || (this.state === 'shop' && this.shopReturn !== 'menu');
+  }
+
+  /** Closes a tutorial briefing overlay (controls / bestiary) and advances to the next step. */
+  continueTutorialBrief() {
+    if (this.state !== 'briefing' || !this.tutorial) return;
+    this.state = 'playing';
+    this.resetInput();
+    this.ui.hideOverlay();
+    this.audio.play('click');
+    startTutorialStep(this, this.tutorial.step + 1);
   }
 
   // ─────────────── rendering ───────────────
@@ -1302,9 +1779,11 @@ export class Game {
     drawCorpses(ctx, this, time);
     drawPickups(ctx, this, time);
     drawEnemies(ctx, this, time);
-    if (this.player.alive || this.state === 'dead') drawPlayer(ctx, this, time);
+    const gunshipBoarded = run.gunshipTimer > 0 && (run.ultActiveMax - run.gunshipTimer) >= GUNSHIP_BOARD_TIME;
+    if ((this.player.alive || this.state === 'dead') && !gunshipBoarded) drawPlayer(ctx, this, time);
     drawProjectilesAndEnemies(ctx, this, time);
     drawTopFx(ctx, this, time);
+    this.drawUltimateFx(ctx, time);
     if (run.mode === 'tutorial' && this.tutorial) this.drawTutorialBeacon(ctx, time);
     ctx.restore();
 
@@ -1344,7 +1823,194 @@ export class Game {
       g.addColorStop(1, `rgba(230,30,30,${this.hurtVignette * 0.62})`);
       ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
     }
+    // Ultimate screen effects: time freeze tint, nuke whiteout, active ultimate pulse.
+    if (run.timeFreezeTimer > 0) {
+      ctx.fillStyle = `rgba(130,195,255,${0.08 + 0.04 * Math.sin(time * 5)})`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(170,220,255,0.55)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(6, 6, w - 12, h - 12);
+    }
+    if (this.nukeFlash > 0.01) {
+      ctx.fillStyle = `rgba(255,248,230,${Math.min(0.92, this.nukeFlash * 1.1)})`;
+      ctx.fillRect(0, 0, w, h);
+    }
+    if (run.ultActive > 0) {
+      ctx.fillStyle = 'rgba(255,205,110,0.06)';
+      ctx.fillRect(0, 0, w, h);
+    }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  /** World-space ultimate visuals: gunship, orbital beam, singularity, Aegis bubble. */
+  private drawUltimateFx(ctx: CanvasRenderingContext2D, time: number) {
+    const run = this.run;
+    if (!run) return;
+    const p = this.player;
+    if (run.aegisTimer > 0) {
+      const alpha = 0.45 + 0.25 * Math.sin(time * 6);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = `rgba(125,255,181,${alpha})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 52, 0, TAU); ctx.stroke();
+      ctx.fillStyle = `rgba(125,255,181,${0.06 + 0.04 * Math.sin(time * 5)})`;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 52, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
+    if (run.gunshipTimer > 0) {
+      const gx = run.gunshipX;
+      const gy = run.gunshipY;
+      // searchlight cone + ladder rope down to the survivor
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const lg = ctx.createLinearGradient(gx, gy, p.x, p.y + 30);
+      lg.addColorStop(0, 'rgba(160,235,255,0.35)');
+      lg.addColorStop(1, 'rgba(160,235,255,0.02)');
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.moveTo(gx - 30, gy);
+      ctx.lineTo(gx + 30, gy);
+      ctx.lineTo(p.x + 90, p.y + 60);
+      ctx.lineTo(p.x - 90, p.y + 60);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+      const boardElapsed = run.ultActiveMax - run.gunshipTimer;
+      const boarding = boardElapsed < GUNSHIP_BOARD_TIME;
+      const boardProg = clamp(boardElapsed / GUNSHIP_BOARD_TIME, 0, 1);
+      if (boarding) {
+        // Winch rope down to the survivor + landing ring while climbing in.
+        ctx.strokeStyle = 'rgba(235,248,255,0.9)';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.moveTo(gx, gy + 14); ctx.lineTo(p.x, p.y); ctx.stroke();
+        ctx.strokeStyle = `rgba(142,240,255,${0.9 - boardProg * 0.45})`;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.arc(p.x, p.y, 34 - boardProg * 10, 0, TAU); ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        ctx.strokeStyle = 'rgba(210,230,240,0.65)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(gx, gy + 16); ctx.lineTo(p.x, p.y - 26); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      // helicopter body
+      ctx.save();
+      ctx.translate(gx, gy);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.beginPath(); ctx.ellipse(8, 48, 46, 14, 0, 0, TAU); ctx.fill();
+      const body = ctx.createLinearGradient(-44, -20, 44, 24);
+      body.addColorStop(0, '#3c5568'); body.addColorStop(0.5, '#22323f'); body.addColorStop(1, '#121b23');
+      ctx.fillStyle = body;
+      ctx.beginPath(); ctx.ellipse(0, 0, 46, 22, 0, 0, TAU); ctx.fill();
+      ctx.strokeStyle = '#8ef0ff'; ctx.lineWidth = 2; ctx.stroke();
+      // cockpit glass, plus the survivor silhouette only once aboard
+      ctx.fillStyle = 'rgba(140,230,255,0.55)';
+      ctx.beginPath(); ctx.ellipse(22, -2, 16, 11, 0, 0, TAU); ctx.fill();
+      if (!boarding) {
+        ctx.fillStyle = '#0d1720';
+        ctx.beginPath(); ctx.arc(16, 0, 7, 0, TAU); ctx.fill();
+        ctx.fillRect(11, 5, 12, 9);
+      }
+      // tail + tail rotor
+      ctx.fillStyle = '#243541';
+      ctx.beginPath(); ctx.moveTo(-38, -6); ctx.lineTo(-74, -14); ctx.lineTo(-74, -4); ctx.lineTo(-38, 8); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(180,235,255,0.8)'; ctx.lineWidth = 2.4;
+      const tr = Math.sin(time * 42) * 14;
+      ctx.beginPath(); ctx.moveTo(-74, -9 - tr * 0.4); ctx.lineTo(-74, -9 + tr * 0.4); ctx.stroke();
+      // skids
+      ctx.strokeStyle = '#1a2733'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(-24, 22); ctx.lineTo(24, 22); ctx.moveTo(-12, 16); ctx.lineTo(-14, 22); ctx.moveTo(12, 16); ctx.lineTo(14, 22); ctx.stroke();
+      // chin gun
+      ctx.fillStyle = '#5e7686'; ctx.fillRect(24, 12, 30, 6);
+      // main rotor
+      ctx.strokeStyle = 'rgba(200,240,255,0.85)'; ctx.lineWidth = 4;
+      const rot = Math.cos(time * 48) * 60;
+      ctx.beginPath(); ctx.moveTo(-rot, -23); ctx.lineTo(rot, -23); ctx.stroke();
+      ctx.strokeStyle = 'rgba(200,240,255,0.25)'; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.moveTo(0, -23); ctx.lineTo(0, -30); ctx.stroke();
+      ctx.restore();
+      // timer ring
+      ctx.strokeStyle = '#8ef0ff'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(gx, gy, 58, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(run.gunshipTimer / Math.max(1, run.ultActiveMax), 0, 1)); ctx.stroke();
+      ctx.fillStyle = '#d9f8ff'; ctx.font = '700 12px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+      ctx.fillText(boarding ? 'BOARDING GUNSHIP' : 'GUNSHIP', gx, gy - 66);
+      if (boarding) {
+        // Survivor silhouette climbing the rope from the ground into the cockpit.
+        const sx = p.x + (gx + 16 - p.x) * boardProg;
+        const sy = p.y + (gy - p.y) * boardProg;
+        const sc = 1 - boardProg * 0.3;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = 'rgba(142,240,255,0.8)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(p.x, p.y + 8); ctx.lineTo(sx, sy + 12 * sc); ctx.stroke();
+        ctx.restore();
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.scale(sc, sc);
+        ctx.fillStyle = '#12202b';
+        ctx.strokeStyle = '#8ef0ff';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(0, -8, 7.5, 0, TAU); ctx.fill(); ctx.stroke();
+        ctx.beginPath(); ctx.roundRect(-8, 0, 16, 18, 5); ctx.fill(); ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = '#d9f8ff'; ctx.font = '700 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText('BOARDING', gx, gy + 78);
+      }
+    }
+    if (run.orbitalTimer > 0) {
+      const x = run.orbitalX;
+      const y = run.orbitalY;
+      const flick = 0.8 + 0.2 * Math.sin(time * 40);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const grad = ctx.createLinearGradient(x - 150, 0, x + 150, 0);
+      grad.addColorStop(0, 'rgba(255,227,138,0)');
+      grad.addColorStop(0.35, `rgba(255,227,138,${0.28 * flick})`);
+      grad.addColorStop(0.5, `rgba(255,252,235,${0.9 * flick})`);
+      grad.addColorStop(0.65, `rgba(255,227,138,${0.28 * flick})`);
+      grad.addColorStop(1, 'rgba(255,227,138,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(x - 150, y - 1400, 300, 1400);
+      const cg = ctx.createRadialGradient(x, y, 0, x, y, 210);
+      cg.addColorStop(0, 'rgba(255,250,225,0.85)');
+      cg.addColorStop(0.5, 'rgba(255,210,110,0.35)');
+      cg.addColorStop(1, 'rgba(255,180,60,0)');
+      ctx.fillStyle = cg;
+      ctx.beginPath(); ctx.arc(x, y, 210, 0, TAU); ctx.fill();
+      ctx.strokeStyle = `rgba(255,240,190,${0.8 * flick})`; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 190, 0, TAU); ctx.stroke();
+      ctx.restore();
+    }
+    if (run.singularityTimer > 0) {
+      const x = run.singularityX;
+      const y = run.singularityY;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const pulse = 0.5 + 0.5 * Math.sin(time * 12);
+      const g = ctx.createRadialGradient(x, y, 0, x, y, 130 + pulse * 20);
+      g.addColorStop(0, 'rgba(60,20,100,0.9)');
+      g.addColorStop(0.35, 'rgba(192,139,255,0.55)');
+      g.addColorStop(0.7, 'rgba(130,80,220,0.2)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, 150 + pulse * 20, 0, TAU); ctx.fill();
+      for (let i = 0; i < 3; i++) {
+        const rr = 60 + i * 44 + ((time * 130 + i * 30) % 44);
+        ctx.strokeStyle = `rgba(210,170,255,${0.5 - i * 0.12})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(x, y, rr, 0, TAU); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if (this.ultFlash > 0.02) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = `rgba(255,215,130,${this.ultFlash * 0.12})`;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 180 + (1 - this.ultFlash) * 260, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
   }
 
   /** Soft volumetric beam from the survivor's flashlight so the aim direction reads clearly. */

@@ -1,6 +1,7 @@
 import { clamp, lerpAngle, TAU } from '../core/utils';
 import { resolveCircle } from '../core/collision';
 import { CHARMS } from '../data/charms';
+import { avatarOf } from '../data/avatars';
 import type { CharmDef } from '../data/charms';
 import type { Game } from './Game';
 
@@ -21,17 +22,25 @@ export interface PlayerState {
   firingPrimary: boolean;
   firingSecondary: boolean;
   stepTimer: number;
+  castTimer: number;
+  castDuration: number;
+  castKind: 'melee' | 'utility' | null;
+  castAngle: number;
 }
 
 export const createPlayer = (x: number, y: number): PlayerState => ({
   x, y, vx: 0, vy: 0, radius: 18, aimAngle: 0, moveAngle: 0, walkPhase: 0, hurtFlash: 0, invuln: 0,
   alive: true, moving: false, lastTargetTime: -10, firingPrimary: false, firingSecondary: false, stepTimer: 0,
+  castTimer: 0, castDuration: 0.26, castKind: null, castAngle: 0,
 });
 
 export const updatePlayer = (game: Game, dt: number) => {
   const p = game.player;
   const run = game.run;
   if (!run || !p.alive) return;
+  p.invuln = Math.max(0, p.invuln - dt);
+  p.castTimer = Math.max(0, p.castTimer - dt);
+  if (p.castTimer <= 0) p.castKind = null;
   const input = game.input;
   // Touch stick is analog; keyboard input is added on top and both are normalized.
   let ix = input.moveX;
@@ -437,8 +446,17 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
   const run = game.run;
   if (!run) return;
   const pAngle = p.aimAngle;
+  const av = avatarOf(game.profile.avatar);
   ctx.save();
   ctx.translate(p.x, p.y);
+
+  // avatar accent halo: shows the equipped avatar identity in the world
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.strokeStyle = `${av.glow}55`;
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.ellipse(0, 8, 31, 15, 0, 0, TAU); ctx.stroke();
+  ctx.restore();
 
   // Adrenaline / low-health pulse
   const low = run.health / run.maxHealth < 0.35;
@@ -467,7 +485,7 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
   ctx.save();
   ctx.rotate(p.moveAngle);
   const pants = ctx.createLinearGradient(-14, -12, 4, 12);
-  pants.addColorStop(0, '#2c3a49');
+  pants.addColorStop(0, av.suit);
   pants.addColorStop(1, '#111821');
   for (const side of [-1, 1]) {
     const off = side * stride;
@@ -491,9 +509,9 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
 
   // scarf tail flutters opposite to aim
   const flutter = Math.sin(time * 4.2 + p.walkPhase) * 2.2;
-  ctx.strokeStyle = '#8f3f24'; ctx.lineWidth = 5.5; ctx.lineCap = 'round';
+  ctx.strokeStyle = av.scarf; ctx.lineWidth = 5.5; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.moveTo(-9, 7); ctx.quadraticCurveTo(-20, 11 + flutter, -27 - Math.abs(flutter), 8 + flutter * 1.4); ctx.stroke();
-  ctx.strokeStyle = '#d06a3a'; ctx.lineWidth = 3.2;
+  ctx.strokeStyle = av.scarf; ctx.lineWidth = 3.2;
   ctx.beginPath(); ctx.moveTo(-9, 6.4); ctx.quadraticCurveTo(-19, 9.4 + flutter, -25 - Math.abs(flutter), 7 + flutter * 1.3); ctx.stroke();
   ctx.lineCap = 'butt';
 
@@ -511,17 +529,17 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
 
   // jacket / torso — layered gradient with inner vest
   const jacket = ctx.createLinearGradient(-10, -15, 12, 15);
-  jacket.addColorStop(0, '#48607a');
-  jacket.addColorStop(0.45, '#2c3e52');
+  jacket.addColorStop(0, av.trim);
+  jacket.addColorStop(0.45, av.suit);
   jacket.addColorStop(1, '#162230');
   ctx.fillStyle = jacket;
   ctx.beginPath();
   ctx.ellipse(0, bob, 14.5, 19.5, 0, 0, TAU);
   ctx.fill();
-  ctx.strokeStyle = '#62809a'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.strokeStyle = av.trim; ctx.lineWidth = 2; ctx.stroke();
   // inner armor vest
   const vest = ctx.createLinearGradient(-4, -12, 12, 12);
-  vest.addColorStop(0, '#3d5266'); vest.addColorStop(1, '#1a2836');
+  vest.addColorStop(0, av.suit); vest.addColorStop(1, '#131c26');
   ctx.fillStyle = vest;
   ctx.beginPath();
   ctx.moveTo(1, -12.5 + bob); ctx.lineTo(10, -8 + bob); ctx.lineTo(12.5, 0 + bob); ctx.lineTo(10, 8 + bob); ctx.lineTo(1, 12.5 + bob); ctx.lineTo(-2.5, 0 + bob); ctx.closePath();
@@ -533,8 +551,8 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
   // chest status light
   const led = 0.7 + 0.3 * Math.sin(time * 4);
   ctx.save();
-  ctx.shadowColor = '#7de3ff'; ctx.shadowBlur = 7;
-  ctx.fillStyle = `rgba(140,230,255,${0.65 + led * 0.35})`;
+  ctx.shadowColor = av.visor; ctx.shadowBlur = 7;
+  ctx.fillStyle = av.visor;
   ctx.beginPath(); ctx.arc(6.5, -8 + bob, 2, 0, TAU); ctx.fill();
   ctx.restore();
 
@@ -542,7 +560,7 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
   for (const side of [-1, 1]) {
     const sy = side * 15;
     const pad = ctx.createLinearGradient(0, sy - 6, 0, sy + 6);
-    pad.addColorStop(0, '#56708a'); pad.addColorStop(1, '#263646');
+    pad.addColorStop(0, av.trim); pad.addColorStop(1, '#1d2835');
     ctx.fillStyle = pad;
     ctx.beginPath(); ctx.ellipse(2, sy, 8, 6, side * 0.2, 0, TAU); ctx.fill();
     ctx.strokeStyle = '#1a2634'; ctx.lineWidth = 1.5; ctx.stroke();
@@ -551,9 +569,9 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
   }
 
   // collar / scarf wrap
-  ctx.strokeStyle = '#8e3d22'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+  ctx.strokeStyle = av.scarf; ctx.lineWidth = 6; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.arc(4, 0, 9, -1.2, 1.2); ctx.stroke();
-  ctx.strokeStyle = '#df7a47'; ctx.lineWidth = 4.4;
+  ctx.strokeStyle = av.scarf; ctx.lineWidth = 4.4;
   ctx.beginPath(); ctx.arc(4, 0, 9, -1.18, 1.18); ctx.stroke();
   ctx.lineCap = 'butt';
 
@@ -621,7 +639,7 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
   ctx.strokeStyle = '#141b23'; ctx.lineWidth = 2; ctx.stroke();
   // hair / cap back
   const hair = ctx.createLinearGradient(-10, -10, 4, 10);
-  hair.addColorStop(0, '#39434f'); hair.addColorStop(1, '#161c23');
+  hair.addColorStop(0, av.suit); hair.addColorStop(1, '#161c23');
   ctx.fillStyle = hair;
   ctx.beginPath(); ctx.arc(-1, 0, 10.6, Math.PI * 0.52, Math.PI * 1.48); ctx.closePath(); ctx.fill();
   ctx.strokeStyle = 'rgba(140,175,205,0.3)'; ctx.lineWidth = 1.3;
@@ -633,11 +651,11 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
   ctx.strokeStyle = '#1c2530'; ctx.lineWidth = 2.6;
   ctx.beginPath(); ctx.arc(0, 0, 11.2, Math.PI * 0.78, Math.PI * 1.22); ctx.stroke();
   ctx.fillStyle = '#2b3846'; roundRectPath(ctx, -5.5, -12.6, 6, 4.6, 1.6); ctx.fill();
-  ctx.fillStyle = '#7de3ff'; ctx.fillRect(-4.2, -11.4, 2.6, 1.6);
+  ctx.fillStyle = av.visor; ctx.fillRect(-4.2, -11.4, 2.6, 1.6);
   // tactical visor with cyan glint
   ctx.save();
-  ctx.shadowColor = 'rgba(110,225,255,0.8)'; ctx.shadowBlur = 6;
-  ctx.strokeStyle = 'rgba(140,232,255,0.95)'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+  ctx.shadowColor = av.visor; ctx.shadowBlur = 6;
+  ctx.strokeStyle = av.visor; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.moveTo(5.6, -5.6); ctx.lineTo(10.6, -3.6); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(5.6, 5.6); ctx.lineTo(10.6, 3.6); ctx.stroke();
   ctx.restore();
@@ -645,6 +663,43 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
   // visor bridge
   ctx.strokeStyle = '#1b2632'; ctx.lineWidth = 2.2;
   ctx.beginPath(); ctx.moveTo(9, -3.6); ctx.quadraticCurveTo(11.8, 0, 9, 3.6); ctx.stroke();
+
+  // quick-use animation: melee swings a blade arc, utility cocks and throws / activates gear
+  if (p.castTimer > 0 && p.castKind) {
+    const ct = clamp(1 - p.castTimer / Math.max(0.01, p.castDuration), 0, 1);
+    const sw = Math.sin(ct * Math.PI);
+    ctx.save();
+    if (p.castKind === 'melee') {
+      ctx.rotate(-1.25 + sw * 2.5);
+      ctx.translate(12, 6);
+      // gloved arm + swinging blade
+      ctx.strokeStyle = '#0f1720'; ctx.lineWidth = 8; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-8, 0); ctx.lineTo(12, 0); ctx.stroke();
+      ctx.strokeStyle = av.trim; ctx.lineWidth = 5.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-8, 0); ctx.lineTo(9, 0); ctx.stroke();
+      ctx.strokeStyle = '#e8f4ff'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(46, 0); ctx.stroke();
+      ctx.strokeStyle = av.glow; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(44, 0); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.28)';
+      ctx.beginPath(); ctx.arc(14, 0, 34 * sw, -0.9, 0.9); ctx.lineTo(14, 0); ctx.closePath(); ctx.fill();
+      ctx.lineCap = 'butt';
+    } else {
+      ctx.rotate(-0.9 + sw * 1.7);
+      ctx.translate(14, 0);
+      ctx.strokeStyle = '#0f1720'; ctx.lineWidth = 8; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-14, 4); ctx.lineTo(6, -6); ctx.stroke();
+      ctx.strokeStyle = av.trim; ctx.lineWidth = 5.5;
+      ctx.beginPath(); ctx.moveTo(-14, 4); ctx.lineTo(4, -5); ctx.stroke();
+      const ucol = run.utilityRt?.color ?? '#ffcf7a';
+      ctx.fillStyle = ucol; ctx.strokeStyle = '#0c1218'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(10, -8, 6 + sw * 2, 0, TAU); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.beginPath(); ctx.arc(8, -10, 2, 0, TAU); ctx.fill();
+      ctx.lineCap = 'butt';
+    }
+    ctx.restore();
+  }
 
   // muzzle flash (layered star + core + smoke ring)
   if (slot.muzzleFlash > 0.01) {

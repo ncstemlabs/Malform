@@ -1,7 +1,7 @@
 export type SlotKey = 'primary' | 'secondary' | 'melee' | 'utility';
 export type Rarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary' | 'mythic';
 export type WeatherKind = 'clear' | 'overcast' | 'rain' | 'storm' | 'fog';
-export type EnemyKind = 'walker' | 'runner' | 'spitter' | 'brute' | 'screamer' | 'elite' | 'egg' | 'boss';
+export type EnemyKind = 'walker' | 'runner' | 'spitter' | 'brute' | 'screamer' | 'elite' | 'hunter' | 'turret' | 'egg' | 'boss';
 export type BossId = 'colossus' | 'stalker' | 'broodmother' | 'abomination' | 'origin';
 export type UtilityKind = 'grenade' | 'molotov' | 'medkit' | 'shock_mine' | 'drone';
 export type GameState =
@@ -14,6 +14,7 @@ export type GameState =
   | 'playing'
   | 'paused'
   | 'upgrade'
+  | 'briefing'
   | 'dead'
   | 'tutorialComplete';
 

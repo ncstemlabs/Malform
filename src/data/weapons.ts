@@ -112,6 +112,31 @@ export const WEAPON_LIST: WeaponDef[] = [
     projectiles: 1, knockback: 25, sound: 'minigun', color: '#ffd27a', projectileKind: 'bullet', movePenalty: 0.86,
   }),
 
+  W({
+    id: 'rail', name: 'Vesper Railgun', codename: 'ARC-RAIL', slot: 'primary', rarity: 'epic', price: 9000, icon: 'shock',
+    tagline: 'One hyper-velocity slug. Total penetration.', description: 'A magnetic rail slug that pierces four infected and hits like a truck. Very slow to cycle.',
+    damage: 420, fireRate: 0.55, mag: 3, reserve: 18, reloadTime: 2.4, range: 1150, projectileSpeed: 3200, spread: 0.2,
+    projectiles: 1, pierce: 4, knockback: 200, sound: 'crossbow', color: '#b9e6ff', projectileKind: 'bolt',
+  }),
+  W({
+    id: 'flak', name: 'Breaker Auto-Shotgun', codename: 'M12A AUTO', slot: 'primary', rarity: 'epic', price: 6500, icon: 'shotgun',
+    tagline: 'Automatic shell hose for close crowds.', description: 'Six pellets per shell at automatic speed. Shreds packs but burns through reserves.',
+    damage: 11, fireRate: 2.4, mag: 10, reserve: 60, reloadTime: 2.4, range: 400, projectileSpeed: 1250, spread: 15,
+    projectiles: 6, knockback: 90, sound: 'shotgun', color: '#ffb86b', projectileKind: 'heavy', movePenalty: 0.94,
+  }),
+  W({
+    id: 'carbine', name: 'Vesper Carbine', codename: 'VK-C', slot: 'primary', rarity: 'uncommon', price: 1900, icon: 'rifle',
+    tagline: 'Accurate mid-range rifle.', description: 'High velocity rounds with a tight spread. Rewards steady aim and headshots.',
+    damage: 38, fireRate: 6.2, mag: 20, reserve: 120, reloadTime: 1.85, range: 760, projectileSpeed: 1900, spread: 1.5,
+    projectiles: 1, knockback: 60, sound: 'rifle', color: '#ffd88a', projectileKind: 'bullet',
+  }),
+  W({
+    id: 'tmp', name: 'Tempest LMG', codename: 'TMP-60', slot: 'primary', rarity: 'rare', price: 4200, icon: 'minigun',
+    tagline: 'Sixty rounds of sustained pressure.', description: 'A light machine gun with a deep magazine and a slow reload. Slows you slightly while firing.',
+    damage: 22, fireRate: 11.5, mag: 60, reserve: 240, reloadTime: 3.0, range: 620, projectileSpeed: 1650, spread: 4.4,
+    projectiles: 1, knockback: 35, sound: 'minigun', color: '#ffd27a', projectileKind: 'bullet', movePenalty: 0.93,
+  }),
+
   // ───────────── SECONDARIES ─────────────
   W({
     id: 'backup_handgun', name: 'P17 Backup', codename: 'P17 SIDEARM', slot: 'secondary', rarity: 'starter', price: 0, icon: 'pistol',
@@ -144,6 +169,19 @@ export const WEAPON_LIST: WeaponDef[] = [
     projectiles: 1, chain: 2, knockback: 50, sound: 'shock', color: '#77e6ff', projectileKind: 'shock',
   }),
 
+  W({
+    id: 'twin', name: 'Gemini Machine Pistol', codename: 'GEMINI-2', slot: 'secondary', rarity: 'epic', price: 3800, icon: 'smg',
+    tagline: 'A sidearm that never stops talking.', description: 'Huge fire rate and a 24-round magazine. Falls off at long range.',
+    damage: 13, fireRate: 13, mag: 24, reserve: 144, reloadTime: 1.5, range: 400, projectileSpeed: 1300, spread: 5.0,
+    projectiles: 1, knockback: 25, sound: 'smg', color: '#ffe0a3', projectileKind: 'bullet',
+  }),
+  W({
+    id: 'magnum', name: 'Judge Magnum', codename: 'JUDGE-X', slot: 'secondary', rarity: 'rare', price: 2400, icon: 'revolver',
+    tagline: 'Hand cannon that punches through ranks.', description: 'Five heavy rounds that pierce two targets and stagger hard.',
+    damage: 95, fireRate: 1.5, mag: 5, reserve: 30, reloadTime: 1.9, range: 600, projectileSpeed: 1600, spread: 1.0,
+    projectiles: 1, pierce: 2, knockback: 180, sound: 'revolver', color: '#ffcf73', projectileKind: 'heavy',
+  }),
+
   // ───────────── MELEE ─────────────
   W({
     id: 'knife', name: 'Combat Knife', codename: 'K-BAR', slot: 'melee', rarity: 'starter', price: 0, icon: 'knife',
@@ -168,6 +206,13 @@ export const WEAPON_LIST: WeaponDef[] = [
     tagline: 'Crushing blows that stun.', description: 'Slow, massive hits that stun everything in front of you.',
     damage: 165, fireRate: 1, range: 0, reach: 108, arc: 100, cooldown: 0.95, charges: 6, chargeRegen: 4.2,
     knockback: 260, sound: 'melee_heavy', color: '#ffb86b', meleeEffect: 'stun', stunTime: 1.1,
+  }),
+
+  W({
+    id: 'chainblade', name: 'Ripper Chainblade', codename: 'RIPPER', slot: 'melee', rarity: 'epic', price: 4200, icon: 'katana',
+    tagline: 'A screaming blade that never slows.', description: 'Fast wide swings that leave deep bleeding wounds.',
+    damage: 105, fireRate: 1, range: 0, reach: 108, arc: 128, cooldown: 0.36, charges: 12, chargeRegen: 2.6,
+    knockback: 110, sound: 'melee', color: '#ffd0a0', meleeEffect: 'bleed', bleedDps: 18, bleedTime: 3,
   }),
 
   // ───────────── UTILITY ─────────────
@@ -197,11 +242,17 @@ export const WEAPON_LIST: WeaponDef[] = [
   }),
   W({
     id: 'support_drone', name: 'Watcher Drone', codename: 'WATCHER', slot: 'utility', rarity: 'epic', price: 3400, icon: 'drone',
-    tagline: 'Orbiting sentry that fires on threats.', description: 'Deploys a combat drone for 14 seconds. It orbits you and fires at nearby infected. 1 charge.',
-    damage: 14, fireRate: 2.6, range: 430, knockback: 20, sound: 'deploy', color: '#8ef0ff',
+    tagline: 'Orbiting sentry that fires on threats.', description: 'Deploys a heavy combat drone for 16 seconds. It orbits you, locks laser sights and fires rapidly at nearby infected. 1 charge.',
+    damage: 26, fireRate: 4.2, range: 520, knockback: 24, sound: 'deploy', color: '#8ef0ff',
     charges: 1, useCooldown: 1.5, utilityKind: 'drone',
   }),
 ];
+
+// Economy inflation: every shop price is multiplied and rounded to clean hundreds.
+export const PRICE_INFLATION = 2.4;
+for (const w of WEAPON_LIST) {
+  if (w.price > 0) w.price = Math.round((w.price * PRICE_INFLATION) / 100) * 100;
+}
 
 export const WEAPONS: Record<string, WeaponDef> = Object.fromEntries(WEAPON_LIST.map((w) => [w.id, w]));
 export const STARTER_WEAPONS = ['starter_pistol', 'backup_handgun', 'knife', 'grenade'];
@@ -254,7 +305,7 @@ export const phaseUpgradeCost = (def: WeaponDef, currentPhase: number): PhaseUpg
   if (cur >= WEAPON_PHASE_MAX) return null;
   const base = PHASE_COSTS[def.rarity] ?? PHASE_COSTS.common;
   const mul = cur === 1 ? 1 : 2.5;
-  return { coins: Math.round((base.coins * mul) / 10) * 10, heads: Math.round(base.heads * mul), target: cur + 1 };
+  return { coins: Math.round((base.coins * mul * 2.4) / 100) * 100, heads: Math.round(base.heads * mul * 1.8), target: cur + 1 };
 };
 
 export const phaseBonusText = (def: WeaponDef, targetPhase: number): string => {
@@ -316,6 +367,15 @@ export interface CombatStats {
   ringShotFrac: number;
   phoenix: boolean;
   critMultBonusFlat: number;
+  coinRadiusMult: number;
+  charmRadiusMult: number;
+  dropRateMult: number;
+  headDropMult: number;
+  ultChargeMult: number;
+  streakChargeMult: number;
+  damageReduction: number;
+  coinMult: number;
+  reviveDiscount: number;
 }
 
 export const createBaseStats = (): CombatStats => ({
@@ -352,6 +412,15 @@ export const createBaseStats = (): CombatStats => ({
   ringShotFrac: 0,
   phoenix: false,
   critMultBonusFlat: 0,
+  coinRadiusMult: 1,
+  charmRadiusMult: 1,
+  dropRateMult: 1,
+  headDropMult: 1,
+  ultChargeMult: 1,
+  streakChargeMult: 1,
+  damageReduction: 0,
+  coinMult: 1,
+  reviveDiscount: 0,
 });
 
 export interface GunRuntime {

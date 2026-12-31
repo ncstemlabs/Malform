@@ -42,11 +42,22 @@ export const ENEMY_DEFS: Record<string, EnemyDef> = {
     kind: 'elite', name: 'Elite', hp: 270, speed: 92, radius: 25, damage: 16, attackCooldown: 1.0,
     coinMin: 24, coinMax: 34, charmType: 'gold', charmDrops: 1, color: '#2e3542', glow: '#ffc94a', xpLabel: 'ELITE',
   },
+  hunter: {
+    kind: 'hunter', name: 'Elite Hunter', hp: 520, speed: 128, radius: 24, damage: 22, attackCooldown: 1.0,
+    coinMin: 40, coinMax: 60, charmType: 'gold', charmDrops: 1, color: '#3a2730', glow: '#ff5a5a', xpLabel: 'HUNTER',
+  },
+  turret: {
+    kind: 'turret', name: 'Sentry Turret', hp: 260, speed: 0, radius: 22, damage: 16, attackCooldown: 0.9,
+    coinMin: 18, coinMax: 26, charmType: 'red', charmDrops: 0, color: '#4a4f58', glow: '#ff8a3d', xpLabel: 'TURRET',
+  },
   egg: {
     kind: 'egg', name: 'Brood Egg', hp: 48, speed: 0, radius: 20, damage: 0, attackCooldown: 99,
     coinMin: 0, coinMax: 0, charmType: 'green', charmDrops: 0, color: '#d4b85c', glow: '#ff6ec7', xpLabel: 'BROOD',
   },
 };
+
+/** Kills required to trigger each scheduled boss (in addition to the clock). */
+export const BOSS_KILLS = [45, 120, 210, 310, 420];
 
 export interface BossDef {
   id: BossId;

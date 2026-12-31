@@ -34,6 +34,16 @@
           </div>
         </section>
 
+        <!-- Side killstreak meter: glowing line drains over the 6 second chain window -->
+        <aside class="killstreak" id="killstreak" aria-label="Killstreak">
+          <div class="ks-flame"><i data-ico="fire"></i></div>
+          <div class="ks-body">
+            <div class="ks-head"><span>KILLSTREAK</span><b id="ks-count">×0</b></div>
+            <div class="ks-track"><div class="ks-fill" id="ks-fill"></div></div>
+            <div class="ks-foot"><span>CHAIN WINDOW</span><em id="ks-timer">6.0s</em></div>
+          </div>
+        </aside>
+
         <!-- Top center: danger + boss -->
         <section class="hud-tc">
           <div class="danger" id="danger-root">
@@ -41,6 +51,7 @@
               <span class="danger-cap">DANGER LEVEL</span>
               <span class="danger-label" id="danger-label">BEGINNER</span>
               <span class="danger-pct" id="danger-pct">2%</span>
+              <span class="hardcore-badge hidden" id="hud-hardcore">HARDCORE</span>
             </div>
             <div class="danger-bar"><div class="danger-fill" id="danger-fill"></div><div class="danger-ticks"><i></i><i></i><i></i><i></i><i></i></div></div>
           </div>
@@ -90,6 +101,14 @@
 
         <!-- Bottom left: charm + weapon dock -->
         <section class="hud-bl">
+          <div class="ult-panel" id="ult-panel">
+            <div class="ult-head"><span class="ult-title"><i data-ico="lightning"></i> ULTIMATE</span><b id="ult-name">OVERDRIVE</b><span class="ult-state" id="ult-state">CHARGING</span></div>
+            <div class="ult-row">
+              <div class="ult-bar"><div class="ult-fill" id="ult-fill"></div></div>
+              <span class="ult-pct" id="ult-pct">0 / 80</span>
+              <button class="ult-btn" id="ult-btn" type="button"><i data-ico="lightning"></i> ULT <kbd>F</kbd></button>
+            </div>
+          </div>
           <div class="charm-row" id="charm-row">
             <div class="charm-emblem"><i data-ico="charm"></i></div>
             <div class="charm-body">
@@ -102,7 +121,7 @@
             <div class="weapon-card">
               <div class="wc-icon" id="wc-icon"></div>
               <div class="wc-main">
-                <div class="wc-top"><span class="wc-slot" id="wc-slot">PRIMARY</span><span class="wc-mode">AUTO-FIRE</span></div>
+                <div class="wc-top"><span class="wc-slot" id="wc-slot">PRIMARY</span><span class="wc-mode" id="wc-mode">AUTO-FIRE</span></div>
                 <div class="wc-name" id="wc-name">STARTER PISTOL</div>
                 <div class="wc-tags" id="wc-tags"></div>
               </div>
@@ -125,7 +144,7 @@
             <div class="minimap-head"><span>THE FALLEN CITY</span><em>WORLD 01</em></div>
             <div class="minimap-foot" id="minimap-district">VESPER CROSSING</div>
           </div>
-          <div class="hud-hint kb-only"><span>Q</span> MELEE <i></i> <span>E</span> UTILITY <i></i> <span>R</span> RELOAD <i></i> <span>X</span> SWAP GUN <i></i> <span>LMB</span> FOCUS</div>
+          <div class="hud-hint kb-only"><span>Q</span> MELEE <i></i> <span>E</span> UTILITY <i></i> <span>V</span> SLOT <i></i> <span>F</span> ULT <i></i> <span>T</span> AUTO-FIRE <i></i> <span>R</span> RELOAD</div>
         </section>
 
         <!-- Tutorial panel -->
@@ -161,6 +180,8 @@
             <button class="tbtn tbtn-melee" type="button" data-touch-key="KeyQ" aria-label="Melee"><i data-ico="melee"></i><span>MELEE</span></button>
             <button class="tbtn tbtn-util" type="button" data-touch-key="KeyE" aria-label="Use utility"><i data-ico="utility"></i><span>UTILITY</span></button>
             <button class="tbtn tbtn-side" type="button" data-touch-key="KeyX" aria-label="Swap weapon"><i data-ico="swap"></i><span>SWAP</span></button>
+            <button class="tbtn tbtn-ult" type="button" data-touch-key="KeyF" aria-label="Ultimate"><i data-ico="lightning"></i><span>ULT</span></button>
+            <button class="tbtn tbtn-slot" type="button" data-touch-key="KeyV" aria-label="Active slot"><i data-ico="loadout"></i><span>SLOT</span></button>
           </div>
         </div>
 

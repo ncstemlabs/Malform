@@ -5,11 +5,11 @@ import { switchGun } from './combat';
 import type { Enemy } from './entities';
 import type { Game } from './Game';
 
-export type TutorialStepId = 'move' | 'fire' | 'shop' | 'reload' | 'supplies' | 'charms' | 'danger';
+export type TutorialStepId = 'controls' | 'bestiary' | 'move' | 'fire' | 'shop' | 'reload' | 'supplies' | 'charms' | 'danger';
 
 /** New survivors visit the shop and buy the Starter Pistol. Returning survivors skip that step. */
-const NEW_PLAN: TutorialStepId[] = ['move', 'fire', 'shop', 'reload', 'supplies', 'charms', 'danger'];
-const RETURNING_PLAN: TutorialStepId[] = ['move', 'fire', 'reload', 'supplies', 'charms', 'danger'];
+const NEW_PLAN: TutorialStepId[] = ['controls', 'bestiary', 'move', 'fire', 'shop', 'reload', 'supplies', 'charms', 'danger'];
+const RETURNING_PLAN: TutorialStepId[] = ['controls', 'bestiary', 'move', 'fire', 'reload', 'supplies', 'charms', 'danger'];
 
 /** Training price of the Starter Pistol. The three training walkers drop exactly this many coins. */
 export const TUTORIAL_STARTER_COST = 150;
@@ -80,6 +80,18 @@ export const clawbackTutorialCoins = (game: Game): void => {
 };
 
 const TXT: Record<TutorialStepId, { title: string; text: string; hint: string; hintTouch?: string }> = {
+  controls: {
+    title: 'CONTROLS & KEYBINDS',
+    text: 'Your device controls are listed on screen. Read them, then continue to the infected bestiary.',
+    hint: 'PRESS ENTER OR CLICK CONTINUE',
+    hintTouch: 'TAP CONTINUE',
+  },
+  bestiary: {
+    title: 'INFECTED BESTIARY',
+    text: 'Every infected type is listed on screen with its behavior, special ability and constant statistics.',
+    hint: 'PRESS ENTER OR CLICK CONTINUE',
+    hintTouch: 'TAP CONTINUE',
+  },
   move: {
     title: 'MOVE',
     text: 'Use WASD, the arrow keys or the left stick to move. Reach the glowing beacon.',
@@ -116,8 +128,8 @@ const TXT: Record<TutorialStepId, { title: string; text: string; hint: string; h
   },
   danger: {
     title: 'DANGER LEVEL',
-    text: 'The city grows more dangerous the longer you survive. The meter at the top always shows the current threat. It rises from BEGINNER to NIGHTMARE.',
-    hint: 'DANGER RISES WITH TIME  ·  STAY MOBILE',
+    text: 'The city grows more dangerous the longer you survive. The meter rises from BEGINNER to NIGHTMARE, which caps at 99%. After 20:00 and 650 kills the cap breaks into MAXIMUM 100%: boss packs, Elite Hunters and Sentry Turrets spawn.',
+    hint: 'NIGHTMARE CAPS AT 99%  ·  MAXIMUM AT 100%',
   },
 };
 
@@ -145,6 +157,13 @@ export const startTutorialStep = (game: Game, step: number) => {
   const info = TXT[id];
   game.ui.showTutorial({ step: tut.step, total: tut.plan.length, title: info.title, text: info.text, hint: info.hint, hintTouch: info.hintTouch });
 
+  if (id === 'controls' || id === 'bestiary') {
+    // Device-tailored briefing screen: pause gameplay under the overlay until the survivor continues.
+    game.state = 'briefing';
+    game.ui.hideTutorial();
+    game.ui.showTutorialBriefing(id, tut.step, tut.plan.length);
+    return;
+  }
   if (id === 'move') {
     const b = safePos(game, p.x + 220, p.y);
     tut.beacon = { x: b.x, y: b.y, active: true, label: 'MOVE HERE' };

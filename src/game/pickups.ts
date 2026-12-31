@@ -2,6 +2,7 @@ import { clamp, dist, rand, randInt, TAU, rgba } from '../core/utils';
 import type { Enemy, Pickup, PickupKind } from './entities';
 import type { Game } from './Game';
 import { CHARM_POINTS } from './run';
+import { pointBlocked } from '../core/collision';
 
 // Cached glow / body gradients: creating fresh gradients for hundreds of pickups each frame is expensive.
 const gradCache: WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>> = new WeakMap();
@@ -30,26 +31,26 @@ const drawGlow = (ctx: CanvasRenderingContext2D, key: string, x: number, y: numb
  */
 export const DROP_CONFIG = {
   globalScale: 1,
-  ammoPickupFraction: 0.28,
-  secondaryAmmoFraction: 0.28,
-  healthPickupFraction: 0.25,
-  coinLife: 46,
-  charmLife: 52,
-  headLife: 60,
-  supplyLife: 50,
-  magnetRadius: 150,
+  ammoPickupFraction: 0.16,
+  secondaryAmmoFraction: 0.16,
+  healthPickupFraction: 0.14,
+  coinLife: 24,
+  charmLife: 26,
+  headLife: 32,
+  supplyLife: 28,
+  magnetRadius: 120,
   /** Coins and charms drift toward the survivor from farther away so ranged kills still reward the player. */
-  lootDriftRadius: 620,
-  supplyDriftRadius: 360,
+  lootDriftRadius: 320,
+  supplyDriftRadius: 200,
   ammoChance: {
-    walker: 0.10, runner: 0.085, spitter: 0.14, brute: 0.26, screamer: 0.14, elite: 0.40, egg: 0, boss: 1,
+    walker: 0.045, runner: 0.04, spitter: 0.07, brute: 0.16, screamer: 0.075, elite: 0.30, hunter: 0.35, turret: 0.20, egg: 0, boss: 1,
   } as Record<string, number>,
   healthChance: {
-    walker: 0.025, runner: 0.02, spitter: 0.035, brute: 0.085, screamer: 0.035, elite: 0.16, egg: 0, boss: 1,
+    walker: 0.012, runner: 0.01, spitter: 0.02, brute: 0.05, screamer: 0.02, elite: 0.10, hunter: 0.12, turret: 0.05, egg: 0, boss: 1,
   } as Record<string, number>,
   /** Chance that a dead infected drops a zombie head. The Research Scientist trades them for weapon phases. */
   headChance: {
-    walker: 0.07, runner: 0.07, spitter: 0.12, brute: 0.30, screamer: 0.12, elite: 0.50, egg: 0, boss: 1,
+    walker: 0.035, runner: 0.035, spitter: 0.06, brute: 0.18, screamer: 0.06, elite: 0.40, hunter: 0.50, turret: 0.15, egg: 0, boss: 1,
   } as Record<string, number>,
 };
 
@@ -68,6 +69,12 @@ export const spawnPickupAt = (game: Game, kind: PickupKind, x: number, y: number
     seed: rand(0, 1000), collected: false, textual,
   };
   game.pickups.push(pick);
+  // Despawn clutter: cap the field and shed the oldest coin first.
+  if (game.pickups.length > 260) {
+    const idx = game.pickups.findIndex((q) => q.kind === 'coin');
+    if (idx >= 0) game.pickups.splice(idx, 1);
+    else game.pickups.shift();
+  }
   return pick;
 };
 
@@ -100,7 +107,7 @@ export const spawnDrops = (game: Game, e: Enemy, headshot: boolean) => {
     pk.vy += Math.sin(toward + rand(-0.9, 0.9)) * rand(60, 150);
   }
 
-  const scale = DROP_CONFIG.globalScale;
+  const scale = DROP_CONFIG.globalScale * (run.stats.dropRateMult ?? 1);
   const ammoChance = (DROP_CONFIG.ammoChance[e.kind] ?? 0.06) * scale;
   if (Math.random() < ammoChance) {
     const pk = spawnPickupAt(game, 'ammo', e.x + rand(-8, 8), e.y + rand(-8, 8), 1);
@@ -112,7 +119,7 @@ export const spawnDrops = (game: Game, e: Enemy, headshot: boolean) => {
     pk.vx += Math.cos(toward) * 70; pk.vy += Math.sin(toward) * 70;
   }
   // Zombie heads: rare loot for the Research Scientist in the shop.
-  const headChance = (DROP_CONFIG.headChance[e.kind] ?? 0) * scale;
+  const headChance = (DROP_CONFIG.headChance[e.kind] ?? 0) * scale * (run.stats.headDropMult ?? 1);
   if (Math.random() < headChance) {
     const pk = spawnPickupAt(game, 'head', e.x + rand(-10, 10), e.y + rand(-10, 10), 1);
     pk.vx += Math.cos(toward) * 90; pk.vy += Math.sin(toward) * 90;
@@ -156,12 +163,8 @@ export const spawnBossRewards = (game: Game, e: Enemy) => {
   return { coins: totalCoins, charms, heads };
 };
 
-const canCollect = (game: Game, pk: Pickup): boolean => {
-  const run = game.run!;
-  if (pk.kind === 'health') return run.health < run.maxHealth - 0.5;
-  if (pk.kind === 'ammo') return run.primary.reserve < run.primary.maxReserve || run.secondary.reserve < run.secondary.maxReserve;
-  return true;
-};
+// Ammo boxes and medkits are ALWAYS pickable: ammo still grants rounds at full reserve (overflow) and medkits heal 0 at full health.
+const canCollect = (_game: Game, _pk: Pickup): boolean => true;
 
 // (tutorial coins are collected by walking over them; see updatePickups)
 
@@ -170,10 +173,12 @@ const collect = (game: Game, pk: Pickup) => {
   const p = game.player;
   switch (pk.kind) {
     case 'coin': {
-      run.addCoins(pk.value);
+      const value = Math.max(1, Math.round(pk.value * run.stats.coinMult));
+      run.addCoins(value);
+      run.addUltCharge(0.03, 'kill');
       game.markDirty();
-      game.audio.play('coin');
-      game.addFloat(p.x + rand(-10, 10), p.y - 36, `+${pk.value}`, '#ffd76a', 13, false);
+      game.audio.playAt('coin', pk.x - p.x);
+      game.addFloat(p.x + rand(-10, 10), p.y - 36, `+${value}`, '#ffd76a', 13, false);
       game.spawnBurst(p.x, p.y - 4, 3, '#ffd76a', 80, 0.3, 'spark');
       if (run.mode === 'tutorial') game.onTutorialPickup('coin', pk.value);
       break;
@@ -181,7 +186,7 @@ const collect = (game: Game, pk: Pickup) => {
     case 'head': {
       run.addHeads(pk.value);
       game.markDirty();
-      game.audio.play('charm');
+      game.audio.playAt('charm', pk.x - p.x);
       game.addFloat(p.x + rand(-10, 10), p.y - 46, `+${pk.value} ZOMBIE HEAD${pk.value > 1 ? 'S' : ''}`, '#a8ff7a', 14, true);
       game.spawnBurst(p.x, p.y - 6, 10, '#a8ff7a', 140, 0.45, 'spark');
       if (run.mode === 'tutorial') game.onTutorialPickup('head');
@@ -196,7 +201,7 @@ const collect = (game: Game, pk: Pickup) => {
       const color = pk.kind === 'charm_green' ? '#69f09a' : pk.kind === 'charm_red' ? '#ff6870' : '#ffd45a';
       const shownGain = Math.max(1, Math.round((run.charmProgress - before + (leveled > 0 ? 1 : 0)) * 10) / 10);
       void shownGain;
-      game.audio.play('charm');
+      game.audio.playAt('charm', pk.x - p.x);
       game.addFloat(p.x + rand(-10, 10), p.y - 42, pk.kind === 'charm_green' ? '+1 GREEN CHARM' : pk.kind === 'charm_red' ? '+1 RED CHARM' : '+1 GOLDEN CHARM', color, 13, false);
       game.spawnBurst(p.x, p.y - 6, 8, color, 130, 0.45, 'spark');
       if (run.mode === 'tutorial') game.onTutorialPickup(pk.kind);
@@ -210,20 +215,27 @@ const collect = (game: Game, pk: Pickup) => {
       const st = run.stats;
       const addP = Math.max(4, Math.round(run.primary.maxReserve * DROP_CONFIG.ammoPickupFraction * st.ammoPickupMult));
       const addS = Math.max(3, Math.round(run.secondary.maxReserve * DROP_CONFIG.secondaryAmmoFraction * st.ammoPickupMult));
-      run.primary.reserve = Math.min(run.primary.maxReserve, run.primary.reserve + addP);
-      run.secondary.reserve = Math.min(run.secondary.maxReserve, run.secondary.reserve + addS);
+      // Ammo boxes always provide ammo, even at full reserve: the reserve can overflow up to 150% capacity.
+      const capP = Math.ceil(run.primary.maxReserve * 1.5);
+      const capS = Math.ceil(run.secondary.maxReserve * 1.5);
+      const beforeP = run.primary.reserve;
+      const beforeS = run.secondary.reserve;
+      run.primary.reserve = Math.min(capP, run.primary.reserve + addP);
+      run.secondary.reserve = Math.min(capS, run.secondary.reserve + addS);
+      const gotP = run.primary.reserve - beforeP;
+      const gotS = run.secondary.reserve - beforeS;
       if (run.utility.charges < run.utility.maxCharges && Math.random() < 0.35) run.utility.charges++;
-      game.audio.play('ammo');
-      game.addFloat(p.x, p.y - 40, `+${addP} PRIMARY  +${addS} SECONDARY`, '#ffe0a0', 13, false);
+      game.audio.playAt('ammo', pk.x - p.x);
+      game.addFloat(p.x, p.y - 40, gotP + gotS > 0 ? `+${gotP} PRIMARY  +${gotS} SECONDARY` : 'AMMO FULL — +0', '#ffe0a0', 13, false);
       game.spawnBurst(p.x, p.y - 6, 7, '#ffcf7a', 120, 0.4, 'spark');
       if (run.mode === 'tutorial') game.onTutorialPickup('ammo');
       break;
     }
     case 'health': {
-      const heal = Math.min(run.maxHealth - run.health, run.maxHealth * DROP_CONFIG.healthPickupFraction * run.stats.healingMult);
+      const heal = Math.max(0, Math.min(run.maxHealth - run.health, run.maxHealth * DROP_CONFIG.healthPickupFraction * run.stats.healingMult));
       run.health = clamp(run.health + heal, 0, run.maxHealth);
-      game.audio.play('health');
-      game.addFloat(p.x, p.y - 40, `+${Math.round(heal)} HEALTH`, '#70f0b0', 14, false);
+      game.audio.playAt('health', pk.x - p.x);
+      game.addFloat(p.x, p.y - 40, heal > 0.5 ? `+${Math.round(heal)} HEALTH` : '+0 HEALTH — FULL', heal > 0.5 ? '#70f0b0' : '#8fa4b8', 14, false);
       game.spawnBurst(p.x, p.y - 6, 9, '#70f0b0', 110, 0.5, 'heal');
       if (run.mode === 'tutorial') game.onTutorialPickup('health');
       break;
@@ -243,10 +255,14 @@ export const updatePickups = (game: Game, dt: number) => {
     const fr = Math.exp(-3.8 * dt);
     pk.vx *= fr;
     pk.vy *= fr;
-    pk.x += pk.vx * dt;
-    pk.y += pk.vy * dt;
-    pk.x = clamp(pk.x, 30, game.world.w - 30);
-    pk.y = clamp(pk.y, 30, game.world.h - 30);
+    // Coins and charms never pass through walls: test the next step and bounce back if blocked.
+    const nx = clamp(pk.x + pk.vx * dt, 30, game.world.w - 30);
+    const ny = clamp(pk.y + pk.vy * dt, 30, game.world.h - 30);
+    if (!pointBlocked(nx, ny, 6, game.world.colliders, true)) {
+      pk.x = nx; pk.y = ny;
+    } else {
+      pk.vx *= -0.25; pk.vy *= -0.25;
+    }
     if (!p.alive) { next.push(pk); continue; }
     const useful = canCollect(game, pk);
     if (!useful) {
@@ -261,11 +277,23 @@ export const updatePickups = (game: Game, dt: number) => {
     const dx = p.x - pk.x;
     const dy = p.y - pk.y;
     const d = Math.hypot(dx, dy) || 1;
-    const isLoot = pk.kind === 'coin' || pk.kind === 'head' || pk.kind.startsWith('charm');
-    const magnetR = isLoot ? DROP_CONFIG.magnetRadius : DROP_CONFIG.magnetRadius * 0.82;
-    const driftR = isLoot ? DROP_CONFIG.lootDriftRadius : DROP_CONFIG.supplyDriftRadius;
+    const isCoin = pk.kind === 'coin';
+    const isCharm = pk.kind.startsWith('charm');
+    const isLoot = isCoin || pk.kind === 'head' || isCharm;
+    const radiusMult = isCoin ? run.stats.coinRadiusMult : isCharm ? run.stats.charmRadiusMult : 1;
+    const magnetR = (isLoot ? DROP_CONFIG.magnetRadius : DROP_CONFIG.magnetRadius * 0.82) * (isLoot ? radiusMult : 1);
+    const driftR = (isLoot ? DROP_CONFIG.lootDriftRadius : DROP_CONFIG.supplyDriftRadius) * (isLoot ? radiusMult : 1);
+    // Walls block magnetism and drift: only pull loot that can actually reach the survivor in a straight line.
+    let wallBlocked = false;
+    if (d < driftR) {
+      const steps = Math.ceil(d / 22);
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        if (pointBlocked(pk.x + dx * t, pk.y + dy * t, 6, game.world.colliders, true)) { wallBlocked = true; break; }
+      }
+    }
     // Tutorial pickups stay put: the player learns by walking over them.
-    if (run.mode !== 'tutorial') {
+    if (run.mode !== 'tutorial' && !wallBlocked) {
       if (d < magnetR) {
         const pull = (1 - d / magnetR) * 520 + 120;
         pk.vx += (dx / d) * pull * dt * 8;
@@ -284,7 +312,7 @@ export const updatePickups = (game: Game, dt: number) => {
         if (sp > maxSp) { pk.vx = (pk.vx / sp) * maxSp; pk.vy = (pk.vy / sp) * maxSp; }
       }
     }
-    if (d < 30) {
+    if (d < 30 && !wallBlocked) {
       collect(game, pk);
       pk.collected = true;
       continue;
