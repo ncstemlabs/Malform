@@ -1,7 +1,7 @@
 import { clamp, dist, rand } from '../core/utils';
 import { spawnEnemy } from './enemies';
 import { spawnPickupAt } from './pickups';
-import { startReload } from './combat';
+import { startReload, switchGun } from './combat';
 import type { Game } from './Game';
 
 export const TUTORIAL_TOTAL = 7;
@@ -43,9 +43,9 @@ const TXT: { title: string; text: string; hint: string; hintTouch?: string }[] =
   },
   {
     title: 'AUTO-FIRE',
-    text: 'Your weapon aims and shoots the nearest infected automatically. Hold LEFT CLICK, or drag on the right side of the screen, to focus on the threat closest to you.',
-    hint: 'NEAREST THREAT FIRST  ·  LMB = FOCUS FIRE',
-    hintTouch: 'DRAG RIGHT SIDE = AIM  ·  AUTO-FIRE',
+    text: 'Your weapon aims and shoots the nearest infected automatically. Hold LEFT CLICK, or drag on the right side of the screen, to focus on the threat closest to you. Press X to swap to your sidearm.',
+    hint: 'NEAREST THREAT FIRST  ·  LMB = FOCUS  ·  X = SWAP GUN',
+    hintTouch: 'DRAG RIGHT SIDE = AIM  ·  TAP SWAP = CHANGE GUN',
   },
   {
     title: 'RELOAD',
@@ -113,6 +113,8 @@ export const startTutorialStep = (game: Game, step: number) => {
     spawnTutorialWalker(game, baseX + 10, p.y + 108);
   } else if (tut.step === 2) {
     // Leave a few rounds so a manual reload is clearly needed before firing.
+    switchGun(game, 'primary', false);
+    run.reloadQueue = null;
     run.primary.reloading = false;
     run.primary.reloadTimer = 0;
     run.primary.burstLeft = 0;
@@ -218,8 +220,8 @@ export const updateTutorial = (game: Game, dt: number) => {
     const alive = game.enemies.some((e) => tut.spawnedIds.includes(e.id) && !e.dead);
     if (!alive && tut.stepTime > 0.8) finishStep(game);
   } else if (step === 2) {
-    if (run.primary.reloading) tut.flags.sawReload = true;
-    if (tut.flags.sawReload && !run.primary.reloading && tut.stepTime > 0.6) finishStep(game);
+    if (run.primary.reloading || run.secondary.reloading) tut.flags.sawReload = true;
+    if (tut.flags.sawReload && !run.primary.reloading && !run.secondary.reloading && tut.stepTime > 0.6) finishStep(game);
     // If the player bypasses the reload and empties the magazine, the auto-reload still teaches it.
     if (run.primary.reserve <= 0) run.primary.reserve = Math.min(20, run.primary.maxReserve);
   } else if (step === 3) {

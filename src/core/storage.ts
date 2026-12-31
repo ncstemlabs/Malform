@@ -1,5 +1,6 @@
 import type { BossId, SlotKey } from './types';
 import { WEAPONS, STARTER_WEAPONS } from '../data/weapons';
+import { CHARMS, DEFAULT_CHARM, STARTER_CHARMS } from '../data/charms';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export const GRAPHICS_PRESETS: GraphicsQuality[] = ['low', 'medium', 'high'];
@@ -15,6 +16,7 @@ export interface Settings {
   showMinimap: boolean;
   graphics: GraphicsQuality;
   touchControls: TouchMode;
+  compactHud: boolean;
 }
 
 export interface Stats {
@@ -37,6 +39,8 @@ export interface Profile {
   loadout: Record<SlotKey, string>;
   headshotTraining: number;
   tutorialComplete: boolean;
+  unlockedCharms: string[];
+  equippedCharm: string;
   stats: Stats;
   settings: Settings;
 }
@@ -56,6 +60,7 @@ const defaultSettings = (): Settings => ({
   showMinimap: true,
   graphics: 'high',
   touchControls: 'auto',
+  compactHud: false,
 });
 
 const defaultStats = (): Stats => ({
@@ -78,6 +83,8 @@ export const createDefaultProfile = (): Profile => ({
   loadout: { primary: 'starter_pistol', secondary: 'backup_handgun', melee: 'knife', utility: 'grenade' },
   headshotTraining: 0,
   tutorialComplete: false,
+  unlockedCharms: [...STARTER_CHARMS],
+  equippedCharm: DEFAULT_CHARM,
   stats: defaultStats(),
   settings: defaultSettings(),
 });
@@ -99,9 +106,14 @@ export const loadProfile = (): Profile => {
     p.headshotTraining = Math.max(0, Math.min(TRAINING_MAX_RANK, Math.floor(p.headshotTraining || 0)));
     if (!GRAPHICS_PRESETS.includes(p.settings.graphics)) p.settings.graphics = 'high';
     if (!TOUCH_MODES.includes(p.settings.touchControls)) p.settings.touchControls = 'auto';
+    p.settings.compactHud = Boolean(p.settings.compactHud);
     p.unlockedWeapons = Array.from(new Set([...STARTER_WEAPONS, ...(Array.isArray(parsed.unlockedWeapons) ? parsed.unlockedWeapons : [])])).filter(
       (id) => !!WEAPONS[id],
     );
+    p.unlockedCharms = Array.from(new Set([...STARTER_CHARMS, ...(Array.isArray(parsed.unlockedCharms) ? parsed.unlockedCharms : [])])).filter(
+      (id) => !!CHARMS[id],
+    );
+    if (!p.unlockedCharms.includes(p.equippedCharm)) p.equippedCharm = DEFAULT_CHARM;
     for (const slot of ['primary', 'secondary', 'melee', 'utility'] as SlotKey[]) {
       const id = p.loadout[slot];
       const def = WEAPONS[id];

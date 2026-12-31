@@ -83,6 +83,8 @@ const ICONS: Record<string, string> = {
   weatherStorm: `<path d="M16 36a11 11 0 0 1 2-22 15 15 0 0 1 28-2 12 12 0 0 1-2 24z" ${F}/><path d="M34 36l-10 14h9l-5 12 15-18h-9z" ${F}/>`,
   weatherFog: `<path d="M10 20h44M6 30h52M12 40h40M8 50h48" ${S}/>`,
   dot: `<circle cx="32" cy="32" r="10" ${F}/>`,
+  ribbon: `<path d="M32 30C26 20 15 15 6 18c2 11 11 18 23 18M32 30c6-10 17-15 26-12-2 11-11 18-23 18" ${S}/><path d="M32 30v6c0 10-6 17-13 22M32 36c0 10 6 17 13 22" ${S}/><circle cx="32" cy="28" r="5" ${F}/>`,
+  swap: `<path d="M10 22h38M36 10l12 12-12 12M54 42H16M28 30L16 42l12 12" ${S}/>`,
 };
 
 export const icon = (name: string, cls = '') => {

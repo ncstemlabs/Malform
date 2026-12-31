@@ -126,6 +126,14 @@ const tickReload = (game: Game, key: 'primary' | 'secondary', dt: number) => {
     game.audio.reload(rt.sound, 'end');
     const p = game.player;
     game.spawnBurst(p.x, p.y, 5, '#ffd88a', 70, 0.35, 'spark');
+    // R pressed with both guns empty: continue straight into the holstered gun.
+    if (run.reloadQueue === key) {
+      run.reloadQueue = null;
+    } else if (run.reloadQueue) {
+      const next = run.reloadQueue;
+      run.reloadQueue = null;
+      startReload(game, next);
+    }
   }
 };
 
@@ -157,7 +165,7 @@ const fireOneShot = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, t
   run.shotsFired++;
   slot.recoil = 1;
   slot.muzzleFlash = 1;
-  run.currentGun = key;
+  run.lastFiredGun = key;
   run.lastFiredPrimary = key === 'primary' ? game.time : run.lastFiredPrimary;
   p.lastTargetTime = game.time;
   p.aimAngle = angle;
@@ -304,65 +312,105 @@ export const updateWeapons = (game: Game, dt: number) => {
   // utility cooldown
   run.utility.cooldown = Math.max(0, run.utility.cooldown - dt);
 
-  // Manual reload: R reloads primary first, then secondary
+  // Manual reload: R reloads the selected gun first, then queues the other one automatically.
   if (input.consume('KeyR')) {
-    if (!startReload(game, 'primary')) startReload(game, 'secondary');
+    const cur = run.currentGun;
+    const other = cur === 'primary' ? 'secondary' : 'primary';
+    const otherNeeds = !run[other].reloading && run[other].mag < run[other].maxMag && run[other].reserve > 0;
+    if (startReload(game, cur)) {
+      run.reloadQueue = otherNeeds ? other : null;
+    } else if (otherNeeds) {
+      run.reloadQueue = null;
+      startReload(game, other);
+    }
   }
   // Melee: Q or middle mouse
   if (input.consume('KeyQ')) useMelee(game);
   // Utility: E or right click
   if (input.consume('KeyE') || input.rightClicked) useUtility(game);
 
+  // Weapon switch: X or Tab toggles primary / sidearm, 1 selects primary, 2 selects the sidearm.
+  if (input.consume('KeyX') || input.consume('Tab')) switchGun(game, run.currentGun === 'primary' ? 'secondary' : 'primary');
+  if (input.consume('Digit1') || input.consume('Numpad1')) switchGun(game, 'primary');
+  if (input.consume('Digit2') || input.consume('Numpad2')) switchGun(game, 'secondary');
+
   const primaryRt = run.guns!.primary;
   const secondaryRt = run.guns!.secondary;
+  const usingSecondary = run.currentGun === 'secondary';
 
   // Mouse steering: holding LMB focuses fire on the threat closest to the cursor
   const focus = input.mouseDown;
-  let primaryTarget: Enemy | null = null;
-  if (focus) {
-    primaryTarget = findCursorTarget(game, primaryRt, true);
+  const aimRt = usingSecondary ? secondaryRt : primaryRt;
+  const aimTarget = findCursorTarget(game, aimRt, focus);
+  if (focus && !aimTarget) {
     const m = mouseWorld(game);
-    if (!primaryTarget) {
-      p.aimAngle += angleDiff(Math.atan2(m.y - p.y, m.x - p.x), p.aimAngle) * Math.min(1, dt * 14);
-    }
-  } else {
-    primaryTarget = findCursorTarget(game, primaryRt, false);
+    p.aimAngle += angleDiff(Math.atan2(m.y - p.y, m.x - p.x), p.aimAngle) * Math.min(1, dt * 14);
   }
-  if (primaryTarget) {
+  if (aimTarget) {
     p.lastTargetTime = game.time;
-    const a = Math.atan2(primaryTarget.y - p.y, primaryTarget.x - p.x);
+    const a = Math.atan2(aimTarget.y - p.y, aimTarget.x - p.x);
     p.aimAngle += angleDiff(a, p.aimAngle) * Math.min(1, dt * 22);
   }
-  const primaryAngle = primaryTarget ? Math.atan2(primaryTarget.y - p.y, primaryTarget.x - p.x) : p.aimAngle;
-  // Hold X to take direct control of the secondary sidearm instead of the primary.
-  const forceSecondary = input.isDown('KeyX');
-  // Primary auto-fires continuously at the nearest target (cursor only nudges the choice)
-  if (primaryTarget && !forceSecondary) {
-    handleGun(game, 'primary', primaryRt, primaryTarget, primaryAngle, true, dt);
-    if (run.primary.recoil > 0.5) p.firingPrimary = true;
-  }
-  // Primary minigun-like spin-up visual feedback
-  if (primaryRt.id === 'minigun' && !forceSecondary && run.primary.recoil > 0.15) run.primary.spinUp = Math.min(1, run.primary.spinUp + dt * 4);
+  const aimAngle = aimTarget ? Math.atan2(aimTarget.y - p.y, aimTarget.x - p.x) : p.aimAngle;
 
-  // Secondary: fires when X is held, and also covers reloads and close threats
-  const secTarget = findNearestTarget(game, secondaryRt.range);
-  const primaryUnavailable = run.primary.reloading || run.primary.mag <= 0 || (run.primary.mag + run.primary.reserve <= 0);
-  const secClose = secTarget && dist(p.x, p.y, secTarget.x, secTarget.y) - secTarget.radius < 205;
-  if (secTarget && (forceSecondary || primaryUnavailable || secClose)) {
-    handleGun(game, 'secondary', secondaryRt, secTarget, Math.atan2(secTarget.y - p.y, secTarget.x - p.x), true, dt);
-    run.primary.spinUp = Math.max(0, run.primary.spinUp - dt * 3);
-    if (run.secondary.recoil > 0.5) p.firingSecondary = true;
-  } else if (run.secondary.burstLeft > 0) {
-    handleGun(game, 'secondary', secondaryRt, secTarget, p.aimAngle, false, dt);
+  if (!usingSecondary) {
+    // Primary auto-fires continuously at the nearest target (cursor only nudges the choice)
+    if (aimTarget) {
+      handleGun(game, 'primary', primaryRt, aimTarget, aimAngle, true, dt);
+      if (run.primary.recoil > 0.5) p.firingPrimary = true;
+    }
+    // Primary minigun-like spin-up visual feedback
+    if (primaryRt.id === 'minigun' && run.primary.recoil > 0.15) run.primary.spinUp = Math.min(1, run.primary.spinUp + dt * 4);
+
+    // Secondary only covers reloads, empty magazines and close threats while the primary is selected.
+    const secTarget = findNearestTarget(game, secondaryRt.range);
+    const primaryUnavailable = run.primary.reloading || run.primary.mag <= 0 || (run.primary.mag + run.primary.reserve <= 0);
+    const secClose = secTarget && dist(p.x, p.y, secTarget.x, secTarget.y) - secTarget.radius < 205;
+    if (secTarget && (primaryUnavailable || secClose)) {
+      handleGun(game, 'secondary', secondaryRt, secTarget, Math.atan2(secTarget.y - p.y, secTarget.x - p.x), true, dt);
+      run.primary.spinUp = Math.max(0, run.primary.spinUp - dt * 3);
+      if (run.secondary.recoil > 0.5) p.firingSecondary = true;
+    } else if (run.secondary.burstLeft > 0) {
+      handleGun(game, 'secondary', secondaryRt, secTarget, p.aimAngle, false, dt);
+    }
+  } else {
+    // Sidearm is the selected weapon: it auto-fires at the nearest target in range.
+    if (aimTarget) {
+      handleGun(game, 'secondary', secondaryRt, aimTarget, aimAngle, true, dt);
+      if (run.secondary.recoil > 0.5) p.firingSecondary = true;
+    } else if (run.secondary.burstLeft > 0) {
+      handleGun(game, 'secondary', secondaryRt, null, p.aimAngle, false, dt);
+    }
   }
 
   // no-ammo feedback: periodic click
-  if (primaryTarget && run.primary.mag <= 0 && run.primary.reserve <= 0 && run.primary.cooldown <= 0) {
+  const touch = !!game.touch?.enabled;
+  if (usingSecondary) {
+    if (aimTarget && run.secondary.mag <= 0 && run.secondary.reserve <= 0 && run.secondary.cooldown <= 0) {
+      run.secondary.cooldown = 0.45;
+      game.audio.play('empty');
+      game.playerMessage(touch ? 'SIDEARM EMPTY — RELOAD OR TAP SWAP' : 'SIDEARM EMPTY — RELOAD OR PRESS X', '#ff8a7a');
+    }
+  } else if (aimTarget && run.primary.mag <= 0 && run.primary.reserve <= 0 && run.primary.cooldown <= 0) {
     run.primary.cooldown = 0.45;
     game.audio.play('empty');
-    game.playerMessage('PRIMARY OUT OF AMMO — RELOAD OR SWAP', '#ff8a7a');
+    game.playerMessage(touch ? 'PRIMARY EMPTY — RELOAD OR TAP SWAP' : 'PRIMARY EMPTY — RELOAD OR PRESS X', '#ff8a7a');
   }
   void stats;
+};
+
+/** Select the active gun. X / Tab toggles, 1 picks the primary, 2 picks the sidearm. */
+export const switchGun = (game: Game, key: 'primary' | 'secondary', announce = true) => {
+  const run = game.run;
+  if (!run || run.currentGun === key) return;
+  run.currentGun = key;
+  game.audio.play('click');
+  if (announce) {
+    const def = run.guns![key].def;
+    const label = key === 'primary' ? 'PRIMARY' : 'SIDEARM';
+    game.addFloat(game.player.x, game.player.y - 52, `${label} · ${def.name.toUpperCase()}`, key === 'primary' ? '#8fe6ff' : '#ffcf8a', 13);
+    game.spawnBurst(game.player.x, game.player.y, 5, key === 'primary' ? '#8fe6ff' : '#ffcf8a', 90, 0.3, 'spark');
+  }
 };
 
 export const useMelee = (game: Game) => {
@@ -689,7 +737,7 @@ export const damageEnemy = (game: Game, e: Enemy, amount: number, opts: DamageOp
   if (headshot && chainDepth === 0) {
     // Ouroboros refund on headshot kill
     if (res.killed && stats.headshotRefund > 0) {
-      const cur = run.currentGun;
+      const cur = run.lastFiredGun;
       const slot = run[cur];
       const before = slot.mag;
       slot.mag = Math.min(slot.maxMag, slot.mag + stats.headshotRefund);

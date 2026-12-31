@@ -4,6 +4,7 @@ import type { GraphicsQuality, Profile } from '../core/storage';
 import type { BossId, EnemyKind, GameState, SlotKey, WeatherKind } from '../core/types';
 import { WEAPONS, buildGunRuntime, buildMeleeRuntime, buildUtilityRuntime, createBaseStats } from '../data/weapons';
 import type { CombatStats, GunRuntime } from '../data/weapons';
+import { CHARMS } from '../data/charms';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
 import { UPGRADES_BY_ID, rarityWeights, rollUpgradeCards } from '../data/upgrades';
 import type { UpgradeCard } from '../data/upgrades';
@@ -156,8 +157,10 @@ export class Game {
     this.touch.init();
     // A fresh profile on a touch screen starts on the balanced preset for smooth frame rates.
     // Apply it before the first resize so the canvas gets the matching pixel-ratio cap.
-    if (!hasStoredProfile() && this.touch.isTouchDevice && this.profile.settings.graphics === 'high') {
-      this.profile.settings.graphics = 'medium';
+    if (!hasStoredProfile() && this.touch.isTouchDevice) {
+      // Fresh touch profile: balanced preset and the compact HUD keep phones readable and smooth.
+      if (this.profile.settings.graphics === 'high') this.profile.settings.graphics = 'medium';
+      this.profile.settings.compactHud = true;
       this.saveNow();
     }
     window.addEventListener('resize', () => this.resize());
@@ -579,6 +582,7 @@ export class Game {
     (s as unknown as Record<string, number | boolean | string>)[key] = value;
     this.applyAudioSettings();
     if (key === 'graphics') document.documentElement.dataset.graphics = String(value);
+    if (key === 'compactHud') this.touch?.layout();
     if (key === 'touchControls') {
       this.touch?.syncMode();
       if (this.touch?.enabled && this.state === 'playing') this.primeTouchInput();
@@ -586,6 +590,35 @@ export class Game {
     if (key === 'graphics') this.resize();
     this.saveNow();
     this.ui.applySettings();
+  }
+
+  equipCharm(id: string) {
+    if (!CHARMS[id] || !this.profile.unlockedCharms.includes(id)) return;
+    if (this.profile.equippedCharm === id) return;
+    this.profile.equippedCharm = id;
+    this.saveNow();
+    this.audio.play('click');
+    this.ui.showLoadout();
+  }
+
+  buyCharm(id: string): boolean {
+    const def = CHARMS[id];
+    if (!def || def.price <= 0 || this.profile.unlockedCharms.includes(id)) return false;
+    if (this.profile.coins < def.price) {
+      this.audio.play('error');
+      this.ui.toast(`Not enough coins for ${def.name}.`, 'warn');
+      return false;
+    }
+    this.profile.coins -= def.price;
+    this.profile.unlockedCharms.push(id);
+    this.profile.equippedCharm = id;
+    this.dirty = true;
+    this.saveNow();
+    this.audio.unlock();
+    this.audio.play('upgrade_pick');
+    this.ui.toast(`Unlocked and equipped ${def.name}.`, 'good', 'charm');
+    this.ui.showLoadout();
+    return true;
   }
 
   resetProgress() {
@@ -1234,6 +1267,7 @@ export class Game {
       ctx.fillRect(0, 0, w, h);
       ctx.restore();
     }
+    this.drawFlashlightShaft(ctx, w, h);
     this.drawVignette(ctx, w, h);
     if (this.hurtVignette > 0.01) {
       const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.18, w / 2, h / 2, Math.max(w, h) * 0.7);
@@ -1243,6 +1277,44 @@ export class Game {
       ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
+  /** Soft volumetric beam from the survivor's flashlight so the aim direction reads clearly. */
+  private drawFlashlightShaft(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    const run = this.run;
+    if (!run) return;
+    const q = this.quality();
+    if (q === 'low') return;
+    const cam = this.cam;
+    const range = run.currentGun === 'primary' ? run.guns!.primary.range : run.guns!.secondary.range;
+    const len = clamp(range * 0.8, 300, 520);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.translate(w / 2 + cam.shakeX, h / 2 + cam.shakeY);
+    ctx.scale(cam.zoom, cam.zoom);
+    ctx.translate(-cam.x, -cam.y);
+    ctx.translate(this.player.x, this.player.y);
+    ctx.rotate(this.player.aimAngle);
+    const flick = 0.86 + 0.14 * Math.sin(this.time * 23) * Math.sin(this.time * 7.3);
+    const spread = 0.34 + 0.02 * Math.sin(this.time * 1.3);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, len, -spread, spread);
+    ctx.closePath();
+    ctx.clip();
+    const alpha = (q === 'high' ? 0.2 : 0.13) * flick;
+    const grad = ctx.createRadialGradient(8, 0, 6, 8, 0, len);
+    grad.addColorStop(0, `rgba(190,225,250,${alpha})`);
+    grad.addColorStop(0.45, `rgba(150,200,235,${alpha * 0.42})`);
+    grad.addColorStop(1, 'rgba(120,170,210,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, -len, len, len * 2);
+    const core = ctx.createRadialGradient(8, 0, 2, 8, 0, len * 0.5);
+    core.addColorStop(0, `rgba(255,236,205,${alpha * 0.4})`);
+    core.addColorStop(1, 'rgba(255,220,180,0)');
+    ctx.fillStyle = core;
+    ctx.fillRect(0, -len, len, len * 2);
+    ctx.restore();
   }
 
   private drawVignette(ctx: CanvasRenderingContext2D, w: number, h: number) {

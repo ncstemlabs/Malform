@@ -129,6 +129,10 @@ export class RunState {
   utilityRt: UtilityRuntime | null = null;
 
   currentGun: 'primary' | 'secondary' = 'primary';
+  /** Gun that actually fired the most recent shot (used for refunds while the other gun covers). */
+  lastFiredGun: 'primary' | 'secondary' = 'primary';
+  /** Holstered gun waiting for the current reload to finish (R reloads selected, then the other). */
+  reloadQueue: 'primary' | 'secondary' | null = null;
   constructor(profile: Profile, mode: 'normal' | 'tutorial') {
     this.profile = profile;
     this.mode = mode;
@@ -233,6 +237,7 @@ export class RunState {
   equipWeapon(id: string, preserveAmmo = false) {
     const def = WEAPONS[id];
     if (!def) return;
+    this.reloadQueue = null;
     if (def.slot === 'primary' || def.slot === 'secondary') {
       const old = this[def.slot];
       const next = this.makeGunSlot(id);

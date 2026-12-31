@@ -16,7 +16,7 @@ const cssPx = (name: string) => {
  * On-screen controls for touch screens:
  * - left floating stick for movement,
  * - drag anywhere on the right side (or the open play area) to aim / focus fire,
- * - large buttons for reload, melee, utility and holding the sidearm.
+ * - large buttons for reload, melee, utility and swapping the primary / sidearm.
  */
 export class TouchControls {
   enabled = false;

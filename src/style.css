@@ -1343,3 +1343,80 @@ html[data-touch="true"] .toast { font-size: 11px; }
 @media (prefers-reduced-motion: reduce) {
   .title-start::after, .ts-copy b, .weather-alert.show { animation: none; }
 }
+
+/* ══════════════════════════════════════════════════════════════════
+   FOURTH PASS — weapon charms, weapon swap button, compact display
+   ══════════════════════════════════════════════════════════════════ */
+.ld-tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.ld-tab-charm.active { border-color: rgba(255, 207, 90, 0.55); border-bottom-color: var(--gold); background: linear-gradient(180deg, rgba(255, 207, 90, 0.14), rgba(12, 18, 27, 0.82)); }
+.ld-tab-charm .ld-tab-ico { color: var(--gold); }
+.ld-tab-charm.active .ld-tab-ico { color: #fff3cf; }
+
+.charm-card-icon { position: relative; overflow: hidden; color: var(--c1, #dfeaf4); background: radial-gradient(circle at 50% 52%, var(--cg, rgba(255, 255, 255, 0.1)), transparent 68%); }
+.charm-card-icon .charm-chain, .charm-big .charm-chain { position: absolute; left: 50%; top: 2px; width: 2px; height: 16px; margin-left: -1px; background: linear-gradient(180deg, rgba(210, 225, 240, 0.12), rgba(210, 225, 240, 0.9)); }
+.charm-card-icon .charm-ico { position: relative; display: inline-flex; margin-top: 12px; font-size: 25px; filter: drop-shadow(0 0 10px var(--cg)) drop-shadow(0 3px 4px rgba(0, 0, 0, 0.5)); }
+.ld-grid { grid-auto-rows: max-content; }
+.charm-card .ld-card-tag { min-height: 36px; }
+.charm-buy { color: #ffe3a3; border-color: rgba(255, 207, 90, 0.45); }
+.charm-buy:hover:not(:disabled) { border-color: var(--gold); color: #fff; background: rgba(255, 207, 90, 0.16); }
+.charm-detail-art { background: radial-gradient(ellipse at 50% 52%, var(--cg, rgba(119, 220, 255, 0.12)), transparent 66%); }
+.charm-big { position: relative; z-index: 1; width: 104px; height: 104px; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.1), transparent 64%); }
+.charm-big .charm-chain { top: 4px; height: 26px; width: 2.5px; margin-left: -1.25px; }
+.charm-big .charm-ico { display: inline-flex; margin-top: 20px; font-size: 52px; color: var(--c1); filter: drop-shadow(0 0 18px var(--cg)) drop-shadow(0 6px 10px rgba(0, 0, 0, 0.55)); transform-origin: 50% 0%; animation: charmSwing 2.8s ease-in-out infinite; }
+.charm-big .charm-ico .ico { stroke-width: 3; }
+@keyframes charmSwing { 0%, 100% { transform: rotate(-8deg); } 50% { transform: rotate(8deg); } }
+@media (max-width: 760px) {
+  .ld-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ld-tab-charm { grid-column: 1 / -1; }
+  /* let the loadout pane scroll as one page instead of squeezing the card grid */
+  .ld-body { flex: none; align-items: start; }
+  .ld-list-wrap { min-height: auto; }
+  .ld-grid { flex: none; overflow-y: visible; max-height: none; }
+}
+
+/* ─────────────────────────── compact display ─────────────────────────── */
+html[data-compact="true"] .hud-tl { transform: scale(0.82); transform-origin: top left; }
+html[data-compact="true"] .hud-tr { transform: scale(0.82); transform-origin: top right; }
+html[data-compact="true"] .hud-tc { transform: translateX(-50%) scale(0.82); transform-origin: top center; }
+html[data-compact="true"] .hud-bl { transform: scale(0.82); transform-origin: bottom left; }
+html[data-compact="true"] .hud-br { transform: scale(0.82); transform-origin: bottom right; }
+html[data-compact="true"] .tutorial-panel { transform: translateX(-50%) scale(0.86); transform-origin: top center; }
+html[data-compact="true"] .announce { transform: translateX(-50%) translateY(-8px) scale(0.88); transform-origin: top center; }
+html[data-compact="true"] .announce.show { transform: translateX(-50%) translateY(0) scale(0.88); }
+
+html[data-compact="true"][data-touch="true"] .hud-tl { transform: scale(0.78); transform-origin: top left; }
+html[data-compact="true"][data-touch="true"] .hud-tr { transform: scale(0.78); transform-origin: top right; }
+html[data-compact="true"][data-touch="true"] .hud-tc { transform: translateX(-50%) scale(0.76); transform-origin: top center; }
+html[data-compact="true"][data-touch="true"] .hud-bl { transform: translateX(-50%) scale(0.74); transform-origin: bottom center; }
+html[data-compact="true"][data-touch="true"] .tutorial-panel { transform: translateX(-50%) scale(0.8); transform-origin: top center; }
+html[data-compact="true"][data-touch="true"] .announce { transform: translateX(-50%) translateY(-8px) scale(0.84); transform-origin: top center; }
+html[data-compact="true"][data-touch="true"] .announce.show { transform: translateX(-50%) translateY(0) scale(0.84); }
+html[data-compact="true"][data-touch="true"] .touch-buttons { transform: scale(0.78); transform-origin: bottom right; gap: 6px; }
+html[data-compact="true"][data-touch="true"] .tbtn { min-width: 68px; height: 52px; padding: 3px 8px; gap: 3px; }
+html[data-compact="true"][data-touch="true"] .tbtn .ico-wrap { font-size: 18px; }
+html[data-compact="true"][data-touch="true"] .tbtn span { font-size: 8.5px; }
+html[data-compact="true"][data-touch="true"] .joy-base { width: 108px; height: 108px; }
+html[data-compact="true"][data-touch="true"] .joy-knob { width: 48px; height: 48px; }
+html[data-compact="true"][data-touch="true"] .joy-ring { inset: 13px; }
+html[data-compact="true"][data-touch="true"] .joy-base::after { font-size: 8px; bottom: -20px; }
+html[data-compact="true"][data-touch="true"] .touch-aim-hint { font-size: 8.5px; padding: 4px 7px; }
+html[data-compact="true"][data-touch="true"] .tutorial-panel { padding: 7px 10px; }
+html[data-compact="true"][data-touch="true"] .tut-title { font-size: 19px; }
+html[data-compact="true"][data-touch="true"] .tut-text { font-size: 13.5px; }
+html[data-compact="true"][data-touch="true"] .toast { font-size: 10px; padding: 6px 8px; }
+
+@media (orientation: portrait) {
+  html[data-compact="true"][data-touch="true"] .hud-tc { transform: scale(0.82); transform-origin: top left; }
+  html[data-compact="true"][data-touch="true"] .hud-bl { transform: scale(0.84); transform-origin: bottom left; }
+  html[data-compact="true"][data-touch="true"] .tutorial-panel { transform: scale(0.86); transform-origin: top left; }
+  html[data-compact="true"][data-touch="true"] .announce { transform: translateX(-50%) translateY(-8px) scale(0.86); }
+  html[data-compact="true"][data-touch="true"] .announce.show { transform: translateX(-50%) translateY(0) scale(0.86); }
+}
+
+/* pause-screen compact toggle state */
+.pc-state { margin-left: auto; font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: 0.12em; padding: 2px 6px; border: 1px solid rgba(255, 255, 255, 0.2); color: var(--muted); }
+.pc-state.on { color: #05121a; background: var(--cyan); border-color: var(--cyan); box-shadow: 0 0 12px rgba(119, 220, 255, 0.4); }
+
+/* tall modal cards on short screens scroll from the top instead of clipping the title */
+.modal-screen { justify-content: flex-start; }
+.modal-screen > .modal-card { margin: auto; }

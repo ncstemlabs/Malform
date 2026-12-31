@@ -504,83 +504,159 @@ const drawHealthBar = (ctx: CanvasRenderingContext2D, e: Enemy, time: number) =>
   }
 };
 
-const drawWalker = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
+const drawWalker = (ctx: CanvasRenderingContext2D, e: Enemy, t: number, glow = 1) => {
   const sway = Math.sin(e.anim * 3.4 + e.id) * 0.09;
   const lunge = e.attackAnim * 6;
   ctx.rotate(e.facing + sway);
-  // arms reaching forward
   const armSwing = Math.sin(e.anim * 3.4 + e.id) * 5;
-  ctx.strokeStyle = '#7d9a64'; ctx.lineWidth = 7; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(5, -12); ctx.lineTo(23 + armSwing + lunge, -9); ctx.lineTo(31 + lunge, -3 + armSwing * 0.4); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(5, 12); ctx.lineTo(22 - armSwing + lunge, 10); ctx.lineTo(30 + lunge, 5 - armSwing * 0.4); ctx.stroke();
-  ctx.lineCap = 'butt';
-  // legs shuffle
-  ctx.fillStyle = '#2e3237';
+  // legs shuffle: shaded trousers with scuffed boots
   const legS = Math.sin(e.anim * 3.4 + e.id) * 4;
-  ctx.beginPath(); ctx.ellipse(-8 + legS, -8, 8, 5.5, 0, 0, TAU); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(-8 - legS, 8, 8, 5.5, 0, 0, TAU); ctx.fill();
-  // torso torn shirt
-  ctx.fillStyle = '#5d604d';
-  ctx.beginPath(); ctx.ellipse(-1, 0, 15, 14, 0, 0, TAU); ctx.fill();
-  ctx.fillStyle = '#8b6d52';
-  ctx.beginPath(); ctx.ellipse(-2, 3, 10, 8, 0.2, 0, TAU); ctx.fill();
+  const pant = ctx.createLinearGradient(-16, 0, 4, 0);
+  pant.addColorStop(0, '#3a4046'); pant.addColorStop(1, '#1a1e23');
+  for (const s of [-1, 1]) {
+    ctx.fillStyle = pant;
+    ctx.beginPath(); ctx.ellipse(-8 + legS * s, 8 * s, 8.6, 5.6, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.fillStyle = '#12161a';
+    ctx.beginPath(); ctx.ellipse(-2 + legS * s, 8.4 * s, 5.2, 3.7, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(150,170,190,0.18)';
+    ctx.beginPath(); ctx.ellipse(-3 + legS * s, 7.4 * s, 2.4, 1.3, 0, 0, TAU); ctx.fill();
+  }
+  // reaching arms: dark outline pass then lit skin pass
+  for (const s of [-1, 1]) {
+    const swing = s === -1 ? armSwing : -armSwing;
+    const ey = s === -1 ? -4 + armSwing * 0.4 : 5 - armSwing * 0.4;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#2f4229'; ctx.lineWidth = 7.6;
+    ctx.beginPath(); ctx.moveTo(5, 12 * s); ctx.lineTo(22 + swing + lunge, 10 * s); ctx.lineTo(30 + lunge, ey); ctx.stroke();
+    ctx.strokeStyle = s === -1 ? '#7c9a62' : '#96b47a'; ctx.lineWidth = 5.4;
+    ctx.beginPath(); ctx.moveTo(5, 12 * s); ctx.lineTo(21 + swing + lunge, 10 * s); ctx.lineTo(29 + lunge, ey); ctx.stroke();
+    ctx.strokeStyle = 'rgba(30,42,26,0.55)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(11, 11 * s); ctx.lineTo(13, 8.6 * s); ctx.stroke();
+    // hand + dirty claws
+    const hx = 30 + lunge, hy = ey;
+    ctx.fillStyle = '#bccb9e';
+    ctx.beginPath(); ctx.arc(hx, hy, 3.5, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#1c130d'; ctx.lineWidth = 1.2;
+    for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.moveTo(hx + 2, hy + i * 1.9); ctx.lineTo(hx + 6.8, hy + i * 2.3); ctx.stroke(); }
+  }
+  ctx.lineCap = 'butt';
+  // torso: torn shirt with gradient shading
+  const shirt = ctx.createRadialGradient(-4, -3, 2, 0, 0, 18);
+  shirt.addColorStop(0, '#90947a'); shirt.addColorStop(0.55, '#63664f'); shirt.addColorStop(1, '#30332a');
+  ctx.fillStyle = shirt;
+  ctx.beginPath(); ctx.ellipse(-1, 0, 15.5, 14.5, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#22251e'; ctx.lineWidth = 1.8; ctx.stroke();
+  // torn open flank with dried blood
+  ctx.fillStyle = '#966b4f';
+  ctx.beginPath(); ctx.ellipse(-3, 4, 9.4, 7, 0.25, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#6f1f24';
+  ctx.beginPath(); ctx.ellipse(0, 6, 4.6, 3, 0.3, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(185,75,75,0.6)'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(2, 5); ctx.lineTo(7, 9); ctx.moveTo(-1, 8); ctx.lineTo(-4, 12); ctx.stroke();
   // torn cloth bites
-  ctx.fillStyle = '#252a2a';
-  ctx.beginPath(); ctx.arc(-9, -6 + Math.sin(e.id) * 3, 3.2, 0, TAU); ctx.fill();
-  ctx.beginPath(); ctx.arc(-12, 5, 2.5, 0, TAU); ctx.fill();
-  // head
-  ctx.fillStyle = '#8eab72';
-  ctx.beginPath(); ctx.arc(9 + lunge * 0.3, 0, 9.2, 0, TAU); ctx.fill();
-  ctx.strokeStyle = '#31402b'; ctx.lineWidth = 2; ctx.stroke();
-  ctx.fillStyle = '#333b2c';
-  ctx.beginPath(); ctx.arc(6, -2, 6.5, Math.PI * 0.6, Math.PI * 1.6); ctx.fill();
-  // eyes
-  ctx.fillStyle = '#ffdf8a';
-  ctx.beginPath(); ctx.arc(14, -3.4, 1.6, 0, TAU); ctx.fill();
-  ctx.beginPath(); ctx.arc(14, 3.4, 1.6, 0, TAU); ctx.fill();
-  // jaw
+  ctx.fillStyle = '#262a24';
+  ctx.beginPath(); ctx.arc(-9, -6 + Math.sin(e.id) * 3, 3.4, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(-12, 5, 2.6, 0, TAU); ctx.fill();
+  // cool rim highlight from the survivor's light
+  ctx.strokeStyle = 'rgba(200,225,185,0.32)'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.arc(-1, 0, 12.5, Math.PI * 1.05, Math.PI * 1.5); ctx.stroke();
+  // head with radial shading
+  const hdx = 9 + lunge * 0.3;
+  const head = ctx.createRadialGradient(hdx + 2.5, -3, 1.5, hdx, 0, 10.5);
+  head.addColorStop(0, '#c8dfa6'); head.addColorStop(0.6, '#8eab72'); head.addColorStop(1, '#4f6840');
+  ctx.fillStyle = head;
+  ctx.beginPath(); ctx.arc(hdx, 0, 9.4, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#253420'; ctx.lineWidth = 2; ctx.stroke();
+  // matted hair patch
+  ctx.fillStyle = '#2c3528';
+  ctx.beginPath(); ctx.arc(hdx - 3, -1.5, 6.6, Math.PI * 0.62, Math.PI * 1.6); ctx.fill();
+  // sunken brows
+  ctx.strokeStyle = 'rgba(20,28,18,0.6)'; ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.moveTo(hdx + 3, -6); ctx.lineTo(hdx + 7.4, -3.6); ctx.moveTo(hdx + 3, 6); ctx.lineTo(hdx + 7.4, 3.6); ctx.stroke();
+  // fever-bright eyes
+  ctx.save();
+  if (glow > 0) { ctx.shadowColor = '#ffd27a'; ctx.shadowBlur = 6 * glow; }
+  ctx.fillStyle = '#ffe9a8';
+  ctx.beginPath(); ctx.arc(hdx + 5, -3.4, 1.8, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(hdx + 5, 3.4, 1.8, 0, TAU); ctx.fill();
+  ctx.restore();
+  // torn jaw with teeth
   ctx.strokeStyle = '#3c1f1f'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(16, -2); ctx.lineTo(17.5, 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(hdx + 7, -2); ctx.lineTo(hdx + 8.6, 2); ctx.stroke();
+  ctx.fillStyle = '#e8e2c8';
+  ctx.fillRect(hdx + 6.6, -1.6, 1.6, 1.2); ctx.fillRect(hdx + 6.6, 1, 1.6, 1.2);
 };
 
-const drawRunner = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
+const drawRunner = (ctx: CanvasRenderingContext2D, e: Enemy, t: number, glow = 1) => {
   const runCyc = e.anim * 9 + e.id;
   const lunge = e.attackAnim * 8;
   ctx.rotate(e.facing);
-  // long legs in sprint
-  ctx.strokeStyle = '#9a9cab'; ctx.lineWidth = 6; ctx.lineCap = 'round';
   const stride = Math.sin(runCyc) * 10;
-  ctx.beginPath(); ctx.moveTo(-6, -6); ctx.lineTo(-10 - stride, -12); ctx.lineTo(-18 - stride, -8); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(-6, 6); ctx.lineTo(-10 + stride, 12); ctx.lineTo(-18 + stride, 8); ctx.stroke();
-  // arms swept back then slashing forward
-  ctx.strokeStyle = '#b9bbc9'; ctx.lineWidth = 5.5;
-  ctx.beginPath(); ctx.moveTo(2, -10); ctx.lineTo(12, -19 - Math.sin(runCyc) * 4); ctx.lineTo(25 + lunge, -13); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(2, 10); ctx.lineTo(12, 19 + Math.sin(runCyc) * 4); ctx.lineTo(25 + lunge, 13); ctx.stroke();
-  ctx.lineCap = 'butt';
-  // claws
-  ctx.strokeStyle = '#f1e5dc'; ctx.lineWidth = 2;
+  const skin = ctx.createLinearGradient(-20, -14, 4, 14);
+  skin.addColorStop(0, '#e2e4f0'); skin.addColorStop(0.55, '#b9bbc9'); skin.addColorStop(1, '#6f7288');
+  // long sprinting legs: dark outline pass then lit skin pass
   for (const s of [-1, 1]) {
-    ctx.beginPath(); ctx.moveTo(25 + lunge, 13 * s); ctx.lineTo(32 + lunge, 11 * s); ctx.moveTo(25 + lunge, 13 * s); ctx.lineTo(31 + lunge, 16 * s); ctx.stroke();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#34364a'; ctx.lineWidth = 7.8;
+    ctx.beginPath(); ctx.moveTo(-6, 6 * s); ctx.lineTo(-10 - stride * s, 12 * s); ctx.lineTo(-18 - stride * s, 8 * s); ctx.stroke();
+    ctx.strokeStyle = skin; ctx.lineWidth = 5.4;
+    ctx.beginPath(); ctx.moveTo(-6, 6 * s); ctx.lineTo(-10 - stride * s, 12 * s); ctx.lineTo(-17 - stride * s, 8 * s); ctx.stroke();
+    ctx.fillStyle = '#21222d';
+    ctx.beginPath(); ctx.ellipse(-19 - stride * s, 8 * s, 4, 2.6, 0, 0, TAU); ctx.fill();
   }
-  // torso red tank top
-  ctx.fillStyle = '#a63232';
-  ctx.beginPath(); ctx.ellipse(0, 0, 15, 10.5, 0, 0, TAU); ctx.fill();
-  ctx.strokeStyle = '#571919'; ctx.lineWidth = 2; ctx.stroke();
-  ctx.strokeStyle = '#d57373'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(3, -5); ctx.lineTo(8, 0); ctx.lineTo(3, 5); ctx.stroke();
+  // arms swept back then slashing forward
+  for (const s of [-1, 1]) {
+    ctx.strokeStyle = '#3d3f54'; ctx.lineWidth = 7.4;
+    ctx.beginPath(); ctx.moveTo(2, 10 * s); ctx.lineTo(12, (19 + Math.sin(runCyc) * 4) * s); ctx.lineTo(25 + lunge, 13 * s); ctx.stroke();
+    ctx.strokeStyle = skin; ctx.lineWidth = 5.2;
+    ctx.beginPath(); ctx.moveTo(2, 10 * s); ctx.lineTo(12, (19 + Math.sin(runCyc) * 4) * s); ctx.lineTo(24 + lunge, 13 * s); ctx.stroke();
+  }
+  ctx.lineCap = 'butt';
+  // claws, slightly bloodied
+  ctx.strokeStyle = '#f4e9df'; ctx.lineWidth = 2.2;
+  for (const s of [-1, 1]) {
+    ctx.beginPath(); ctx.moveTo(24 + lunge, 13 * s); ctx.lineTo(32 + lunge, 10.4 * s); ctx.moveTo(24 + lunge, 13 * s); ctx.lineTo(31 + lunge, 16 * s); ctx.moveTo(25 + lunge, 12.4 * s); ctx.lineTo(33 + lunge, 13.4 * s); ctx.stroke();
+  }
+  // torso: red tank top with radial shading
+  const top = ctx.createRadialGradient(-2, -3, 2, 0, 0, 17);
+  top.addColorStop(0, '#d4564c'); top.addColorStop(0.55, '#a63232'); top.addColorStop(1, '#5a1717');
+  ctx.fillStyle = top;
+  ctx.beginPath(); ctx.ellipse(0, 0, 15.5, 11, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#370d0d'; ctx.lineWidth = 2; ctx.stroke();
+  // rib rip across the tank top + rim light
+  ctx.strokeStyle = '#e08a86'; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(3, -5); ctx.lineTo(8, 0); ctx.lineTo(3, 5); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,200,190,0.4)'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(-8, -4.5); ctx.lineTo(6, -5.5); ctx.stroke();
+  // exposed vertebrae along the spine
+  ctx.fillStyle = '#c2b2b4';
+  for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.arc(-11 + i * 3.6, 0, 2.1, 0, TAU); ctx.fill(); }
+  ctx.strokeStyle = '#574850'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(-13.5, 0); ctx.lineTo(-2, 0); ctx.stroke();
   // neck + head
-  ctx.strokeStyle = '#c4c5d2'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(17, 0); ctx.stroke();
-  ctx.fillStyle = '#d3d4df';
-  ctx.beginPath(); ctx.ellipse(20 + lunge * 0.4, 0, 9.5, 8, 0, 0, TAU); ctx.fill();
-  ctx.strokeStyle = '#4b4d5e'; ctx.lineWidth = 2; ctx.stroke();
-  // gaping mouth + eyes
-  ctx.fillStyle = '#33202a';
-  ctx.beginPath(); ctx.ellipse(26 + lunge * 0.4, 0, 3.4, 4.2, 0, 0, TAU); ctx.fill();
-  ctx.fillStyle = '#ff6b6b';
-  ctx.beginPath(); ctx.arc(22 + lunge * 0.4, -4, 2, 0, TAU); ctx.fill();
-  ctx.beginPath(); ctx.arc(22 + lunge * 0.4, 4, 2, 0, TAU); ctx.fill();
-  // spine ridge
-  ctx.strokeStyle = '#8d8fa3'; ctx.lineWidth = 2.5;
-  ctx.beginPath(); ctx.moveTo(-8, -4); ctx.lineTo(-13, 0); ctx.lineTo(-8, 4); ctx.stroke();
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#4b4d63'; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(17, 0); ctx.stroke();
+  ctx.strokeStyle = '#c6c7d6'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(10, 0); ctx.lineTo(17, 0); ctx.stroke();
+  ctx.lineCap = 'butt';
+  const hdx = 20 + lunge * 0.4;
+  const head = ctx.createRadialGradient(hdx + 2, -3, 1.5, hdx, 0, 11);
+  head.addColorStop(0, '#f4f5fc'); head.addColorStop(0.6, '#cfd0dd'); head.addColorStop(1, '#797b93');
+  ctx.fillStyle = head;
+  ctx.beginPath(); ctx.ellipse(hdx, 0, 9.6, 8.2, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#36384c'; ctx.lineWidth = 2; ctx.stroke();
+  // gaping bloodied mouth
+  ctx.fillStyle = '#4a1620';
+  ctx.beginPath(); ctx.ellipse(hdx + 5.6, 0, 3.8, 4.8, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(175,42,48,0.8)'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.moveTo(hdx + 3, 3); ctx.lineTo(hdx + 1, 7); ctx.moveTo(hdx + 2.4, -3.4); ctx.lineTo(hdx, -6.6); ctx.stroke();
+  // eyes with angry glow
+  ctx.save();
+  if (glow > 0) { ctx.shadowColor = '#ff5a5a'; ctx.shadowBlur = 7 * glow; }
+  ctx.fillStyle = '#ff9a9a';
+  ctx.beginPath(); ctx.arc(hdx + 2, -4.2, 2.1, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(hdx + 2, 4.2, 2.1, 0, TAU); ctx.fill();
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(28,28,44,0.6)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(hdx - 1, -7); ctx.lineTo(hdx + 4, -5.6); ctx.moveTo(hdx - 1, 7); ctx.lineTo(hdx + 4, 5.6); ctx.stroke();
 };
 
 const drawSpitter = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
@@ -634,7 +710,7 @@ const drawSpitter = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   ctx.beginPath(); ctx.arc(28, 7, 2.2, 0, TAU); ctx.fill();
 };
 
-const drawBrute = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
+const drawBrute = (ctx: CanvasRenderingContext2D, e: Enemy, t: number, glow = 1) => {
   const slam = e.slamWindup > 0 ? Math.sin((1 - e.slamWindup / 0.8) * Math.PI) : 0;
   const armRaise = slam * 10;
   ctx.rotate(e.facing);
@@ -668,9 +744,12 @@ const drawBrute = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   ctx.beginPath(); ctx.moveTo(10, -17); ctx.lineTo(25, -9); ctx.lineTo(25, 9); ctx.lineTo(10, 17); ctx.lineTo(4, 0); ctx.closePath(); ctx.fill();
   ctx.strokeStyle = '#667886'; ctx.lineWidth = 2; ctx.stroke();
   // glowing cracks
-  ctx.strokeStyle = '#ffb066'; ctx.lineWidth = 2.5;
+  ctx.save();
+  if (glow > 0) { ctx.shadowColor = '#ff9d4f'; ctx.shadowBlur = 8 * glow; }
+  ctx.strokeStyle = '#ffbe7a'; ctx.lineWidth = 2.5;
   ctx.beginPath(); ctx.moveTo(-4, -12); ctx.lineTo(2, -4); ctx.lineTo(-2, 3); ctx.lineTo(5, 11); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(-16, 6); ctx.lineTo(-9, 1); ctx.stroke();
+  ctx.restore();
   // head / helmet
   ctx.fillStyle = '#4e6d64';
   ctx.beginPath(); ctx.ellipse(20, 0, 11, 11, 0, 0, TAU); ctx.fill();
@@ -731,7 +810,7 @@ const drawScreamer = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   }
 };
 
-const drawElite = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
+const drawElite = (ctx: CanvasRenderingContext2D, e: Enemy, t: number, glow = 1) => {
   const v = e.eliteVariant;
   const aura = v === 'aegis' ? '#ffd460' : v === 'blinker' ? '#ffb35c' : '#ff8a4a';
   ctx.rotate(e.facing);
@@ -769,8 +848,11 @@ const drawElite = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
   // chest core
   ctx.fillStyle = rgba(aura, 0.22 + 0.08 * Math.sin(t * 5));
   ctx.beginPath(); ctx.arc(7, 0, 11, 0, TAU); ctx.fill();
+  ctx.save();
+  if (glow > 0) { ctx.shadowColor = aura; ctx.shadowBlur = 10 * glow; }
   ctx.fillStyle = mixHex(aura, '#ffffff', 0.3);
   ctx.beginPath(); ctx.arc(7, 0, 5.2, 0, TAU); ctx.fill();
+  ctx.restore();
   // arms and weapon-ish claws
   ctx.strokeStyle = '#313d4b'; ctx.lineWidth = 8; ctx.lineCap = 'round';
   const sw = Math.sin(e.anim * 5 + e.id) * 3;
@@ -845,6 +927,7 @@ export const drawEnemies = (ctx: CanvasRenderingContext2D, game: Game, time: num
   const top = cam.y - cam.viewH / 2 - 120;
   const bottom = cam.y + cam.viewH / 2 + 120;
   const fog = game.weather.params.fog;
+  const glow = game.quality() === 'low' ? 0 : 1;
   for (const e of game.enemies) {
     if (e.dead) continue;
     if (e.x < left || e.x > right || e.y < top || e.y > bottom) continue;
@@ -904,12 +987,12 @@ export const drawEnemies = (ctx: CanvasRenderingContext2D, game: Game, time: num
     }
 
     ctx.save();
-    if (e.kind === 'walker') drawWalker(ctx, e, time);
-    else if (e.kind === 'runner') drawRunner(ctx, e, time);
+    if (e.kind === 'walker') drawWalker(ctx, e, time, glow);
+    else if (e.kind === 'runner') drawRunner(ctx, e, time, glow);
     else if (e.kind === 'spitter') drawSpitter(ctx, e, time);
-    else if (e.kind === 'brute') drawBrute(ctx, e, time);
+    else if (e.kind === 'brute') drawBrute(ctx, e, time, glow);
     else if (e.kind === 'screamer') drawScreamer(ctx, e, time);
-    else if (e.kind === 'elite') drawElite(ctx, e, time);
+    else if (e.kind === 'elite') drawElite(ctx, e, time, glow);
     else drawEgg(ctx, e, time);
     ctx.restore();
 

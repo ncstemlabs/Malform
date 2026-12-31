@@ -389,6 +389,174 @@ const drawLotsAndDetails = (ctx: CanvasRenderingContext2D, world: WorldData) => 
   }
 };
 
+/** Procedural street dressing so the city reads as a lived-in, damaged place: potholes, skid marks,
+ *  traffic cones, hydrants, dumpsters and rubbish bags. Drawn on the pre-rendered map (free at runtime). */
+const drawStreetProps = (ctx: CanvasRenderingContext2D, world: WorldData) => {
+  const rng = mulberry32(7319);
+  const onRoad = (x: number, y: number) =>
+    (y > 930 && y < 1210 && x > 100 && x < 3260) || (x > 964 && x < 1236 && y > 100 && y < 2180) ||
+    (x > 2074 && x < 2336 && y > 100 && y < 2180) || y < 95 || y > 2185 || x < 80 || x > 3280;
+
+  // ── potholes and patched asphalt ──
+  for (let i = 0; i < 54; i++) {
+    const x = 140 + rng() * 3080;
+    const y = 140 + rng() * 2000;
+    if (!onRoad(x, y)) continue;
+    const r = 7 + rng() * 11;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.beginPath();
+    const pts = 9;
+    for (let k = 0; k < pts; k++) {
+      const a = (k / pts) * TAU;
+      const rr = r * (0.72 + rng() * 0.45);
+      const px = Math.cos(a) * rr * 1.5;
+      const py = Math.sin(a) * rr;
+      if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(4,7,10,0.84)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(128,142,156,0.26)'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = 'rgba(64,104,134,0.26)';
+    ctx.beginPath(); ctx.ellipse(-r * 0.2, r * 0.12, r * 0.62, r * 0.26, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(8,12,16,0.6)'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(-r * 0.7, r * 0.2); ctx.lineTo(-r * 0.1, r * 0.42); ctx.lineTo(r * 0.8, r * 0.12); ctx.stroke();
+    ctx.restore();
+  }
+  // tar patch repairs
+  for (let i = 0; i < 14; i++) {
+    const x = 180 + rng() * 3000;
+    const y = 180 + rng() * 1900;
+    if (!onRoad(x, y)) continue;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate((rng() - 0.5) * 0.3);
+    ctx.fillStyle = 'rgba(12,16,22,0.6)';
+    roundRect(ctx, -30 - rng() * 22, -10 - rng() * 6, 60 + rng() * 44, 20 + rng() * 12, 4);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(60,74,88,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.restore();
+  }
+
+  // ── tyre skid marks on the main roads ──
+  const skid = (x: number, y: number, len: number, curve: number, vertical: boolean) => {
+    ctx.save();
+    ctx.translate(x, y);
+    if (vertical) ctx.rotate(Math.PI / 2);
+    ctx.lineCap = 'round';
+    for (const off of [-5.5, 5.5]) {
+      ctx.strokeStyle = 'rgba(5,7,10,0.5)';
+      ctx.lineWidth = 4.4;
+      ctx.beginPath(); ctx.moveTo(0, off); ctx.quadraticCurveTo(len * 0.5, off + curve, len, off + curve * 0.2); ctx.stroke();
+      ctx.strokeStyle = 'rgba(170,185,200,0.07)'; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.moveTo(0, off - 1.4); ctx.quadraticCurveTo(len * 0.5, off + curve - 1.4, len, off + curve * 0.2 - 1.4); ctx.stroke();
+    }
+    ctx.restore();
+  };
+  skid(430, 1108, 150, -26, false);
+  skid(1630, 1012, 170, 30, false);
+  skid(2520, 1118, 150, -22, false);
+  skid(1040, 400, 160, 28, true);
+  skid(1152, 1620, 140, -24, true);
+  skid(2140, 330, 150, 22, true);
+  skid(2282, 1660, 160, -26, true);
+
+  // ── traffic cones around barricades and crossings ──
+  const cone = (x: number, y: number) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath(); ctx.ellipse(5, 6, 12, 7, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#c9571f';
+    ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(8, 5); ctx.lineTo(-8, 5); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#3c1c0c'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#f1ece0'; ctx.beginPath(); ctx.moveTo(-3.4, -6.6); ctx.lineTo(3.4, -6.6); ctx.lineTo(5, -1.6); ctx.lineTo(-5, -1.6); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#7a3413'; ctx.beginPath(); ctx.ellipse(0, 5, 11, 4.2, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#d5732f'; ctx.beginPath(); ctx.ellipse(0, 3.4, 8.4, 3, 0, 0, TAU); ctx.fill();
+    ctx.restore();
+  };
+  for (const b of world.barricades) {
+    cone(b.x - 22, b.y - 16);
+    cone(b.x + b.w + 18, b.y + b.h + 16);
+  }
+  for (const [cx, cy] of [[905, 1100], [1295, 1042], [2020, 1058], [2375, 1100], [1085, 880], [1122, 1280], [2190, 884], [2228, 1268]] as [number, number][]) cone(cx, cy);
+
+  // ── fire hydrants on sidewalk corners ──
+  const hydrant = (x: number, y: number) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath(); ctx.ellipse(4, 5, 9, 6, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#8f1f24'; ctx.beginPath(); ctx.arc(0, 0, 6.4, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#2e0a0c'; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.fillStyle = '#d23b3f'; ctx.beginPath(); ctx.arc(0, 0, 4.2, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#ffb4a6'; ctx.beginPath(); ctx.arc(-1.6, -1.8, 1.4, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#6f1418'; ctx.fillRect(-9, -2, 4, 4); ctx.fillRect(5, -2, 4, 4);
+    ctx.restore();
+  };
+  for (const [hx, hy] of [[938, 900], [1262, 1262], [2044, 902], [2362, 1262], [690, 926], [1660, 1220], [1300, 1222], [2420, 930], [930, 1700], [1270, 640], [2040, 1500], [2370, 720]] as [number, number][]) hydrant(hx, hy);
+
+  // ── dumpsters tucked beside buildings ──
+  const dumpster = (x: number, y: number, w: number, h: number) => {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 8; ctx.shadowOffsetX = 4; ctx.shadowOffsetY = 5;
+    ctx.fillStyle = '#1f3a33'; ctx.fillRect(x, y, w, h);
+    ctx.restore();
+    const g = ctx.createLinearGradient(x, y, x, y + h);
+    g.addColorStop(0, '#3d6a58'); g.addColorStop(0.5, '#27483d'); g.addColorStop(1, '#122520');
+    ctx.fillStyle = g; ctx.fillRect(x + 2, y + 2, w - 4, h - 4);
+    ctx.strokeStyle = '#0c1815'; ctx.lineWidth = 2; ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+    ctx.strokeStyle = 'rgba(8,16,13,0.65)'; ctx.lineWidth = 1.4;
+    if (w >= h) { for (let k = 1; k < 5; k++) { ctx.beginPath(); ctx.moveTo(x + (w * k) / 5, y + 3); ctx.lineTo(x + (w * k) / 5, y + h - 3); ctx.stroke(); } }
+    else { for (let k = 1; k < 4; k++) { ctx.beginPath(); ctx.moveTo(x + 3, y + (h * k) / 4); ctx.lineTo(x + w - 3, y + (h * k) / 4); ctx.stroke(); } }
+    ctx.fillStyle = 'rgba(205,225,210,0.25)'; ctx.fillRect(x + 4, y + 4, w - 8, 2);
+    ctx.fillStyle = '#c99a3a'; ctx.fillRect(x + 5, y + h - 9, 10, 4);
+  };
+  // Pick eight buildings and hang a dumpster off a safe corner.
+  const sortedB = world.buildings.filter((b) => b.style !== 'tent' && b.style !== 'container' && b.w > 90 && b.h > 90);
+  let placed = 0;
+  for (let i = 0; i < sortedB.length && placed < 9; i += 2) {
+    const b = sortedB[i];
+    const dx = b.x + 14 + rng() * Math.max(1, b.w - 80);
+    const dy = b.y + b.h + 20;
+    if (dy > world.h - 40) continue;
+    if (world.buildings.some((o) => dx < o.x + o.w + 10 && dx + 54 > o.x - 10 && dy < o.y + o.h + 10 && dy + 26 > o.y - 10)) continue;
+    dumpster(dx, dy, 54, 26);
+    placed++;
+  }
+
+  // ── rubbish bags piled at building corners ──
+  const bag = (x: number, y: number, r: number, hue: number) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = 'rgba(0,0,0,0.42)';
+    ctx.beginPath(); ctx.ellipse(3, 4, r * 1.05, r * 0.72, 0.2, 0, TAU); ctx.fill();
+    const g = ctx.createRadialGradient(-r * 0.3, -r * 0.4, 1, 0, 0, r * 1.2);
+    if (hue < 0.5) { g.addColorStop(0, '#39434c'); g.addColorStop(0.6, '#1e262d'); g.addColorStop(1, '#0d1216'); }
+    else { g.addColorStop(0, '#3b3930'); g.addColorStop(0.6, '#22211b'); g.addColorStop(1, '#0f0f0c'); }
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(0, 0, r, r * 0.86, (rng() - 0.5) * 0.6, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 1.3; ctx.stroke();
+    // tied top
+    ctx.fillStyle = '#151b20';
+    ctx.beginPath(); ctx.moveTo(-r * 0.28, -r * 0.72); ctx.lineTo(0, -r * 1.12); ctx.lineTo(r * 0.3, -r * 0.7); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(170,200,220,0.22)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(0, 0, r * 0.62, Math.PI * 1.05, Math.PI * 1.5); ctx.stroke();
+    ctx.restore();
+  };
+  let bagClusters = 0;
+  for (let i = 1; i < sortedB.length && bagClusters < 14; i += 3) {
+    const b = sortedB[i];
+    const cx = b.x + b.w + 26 + rng() * 10;
+    const cy = b.y + b.h - 6 + rng() * 16;
+    if (cx > world.w - 50 || cy > world.h - 40) continue;
+    if (world.buildings.some((o) => cx < o.x + o.w + 16 && cx > o.x - 16 && cy < o.y + o.h + 16 && cy > o.y - 16)) continue;
+    const n = 2 + Math.floor(rng() * 2);
+    for (let k = 0; k < n; k++) bag(cx + k * 15 + rng() * 4, cy + (k % 2) * 11 + rng() * 4, 9 + rng() * 4, rng());
+    bagClusters++;
+  }
+};
+
 const drawRooftopExtras = (ctx: CanvasRenderingContext2D, b: BuildingDef, rng: () => number) => {
   // AC units, vents and roof seams
   ctx.save();
@@ -584,6 +752,20 @@ const drawBuilding = (ctx: CanvasRenderingContext2D, b: BuildingDef, seed: numbe
   ctx.strokeStyle = 'rgba(255,255,255,0.08)';
   ctx.lineWidth = 1.5;
   ctx.strokeRect(b.x + 13, b.y + 13, b.w - 26, b.h - 26);
+
+  // inner wall shading: cool highlight on the left lip, ambient occlusion on the right
+  ctx.fillStyle = 'rgba(190,220,245,0.09)';
+  ctx.fillRect(b.x + 6, b.y + 8, 2.5, b.h - 16);
+  ctx.fillStyle = 'rgba(0,0,0,0.24)';
+  ctx.fillRect(b.x + b.w - 12, b.y + 8, 5, b.h - 16);
+  // neon accent trim along the roofline
+  ctx.save();
+  ctx.shadowColor = b.accent; ctx.shadowBlur = 16;
+  ctx.strokeStyle = rgba(b.accent, 0.55); ctx.lineWidth = 2.2;
+  ctx.beginPath(); ctx.moveTo(b.x + 11, b.y + 9.5); ctx.lineTo(b.x + b.w - 11, b.y + 9.5); ctx.stroke();
+  ctx.strokeStyle = rgba(b.accent, 0.24); ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(b.x + 11, b.y + b.h - 9.5); ctx.lineTo(b.x + b.w - 11, b.y + b.h - 9.5); ctx.stroke();
+  ctx.restore();
 
   drawRooftopExtras(ctx, b, rng);
 
@@ -809,6 +991,11 @@ const drawTree = (ctx: CanvasRenderingContext2D, x: number, y: number, r: number
     ctx.globalAlpha = 0.35 + rng() * 0.25;
     ctx.beginPath(); ctx.arc(x + Math.cos(a) * d - 3, y + Math.sin(a) * d - 4, r * (0.16 + rng() * 0.14), 0, TAU); ctx.fill();
   }
+  // moonlit rim on the upper-left canopy edge
+  ctx.globalAlpha = 0.55;
+  ctx.strokeStyle = 'rgba(176,224,196,0.4)';
+  ctx.lineWidth = Math.max(1.4, r * 0.07);
+  ctx.beginPath(); ctx.arc(x - 2, y - 2, r * 0.72, Math.PI * 1.04, Math.PI * 1.62); ctx.stroke();
   ctx.restore();
 };
 
@@ -947,6 +1134,7 @@ export const createWorldCanvas = (world: WorldData): HTMLCanvasElement => {
   drawGround(ctx, world);
   drawRoadMarkings(ctx);
   drawLotsAndDetails(ctx, world);
+  drawStreetProps(ctx, world);
   // noise overlay for grit
   const pat = makeNoisePattern(ctx, 123);
   if (pat) {

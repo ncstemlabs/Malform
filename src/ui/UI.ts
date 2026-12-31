@@ -6,6 +6,8 @@ import type { UpgradeCard } from '../data/upgrades';
 import { SHOP_CATEGORIES, SHOP_ITEMS, getShopView } from '../data/shop';
 import type { ShopCategory } from '../data/shop';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
+import { CHARMS, CHARM_LIST } from '../data/charms';
+import type { CharmDef } from '../data/charms';
 import { trainingCost, TRAINING_MAX_RANK, baseHeadshotChance, MAX_HEADSHOT_CHANCE, GRAPHICS_PRESETS, TOUCH_MODES } from '../core/storage';
 import type { GraphicsQuality, Profile, TouchMode } from '../core/storage';
 import type { BossId, Rarity, SlotKey, WeatherKind } from '../core/types';
@@ -64,7 +66,7 @@ const statBars = (def: WeaponDef): { label: string; pct: number; value: string }
 const mechanicsFor = (def: WeaponDef): string[] => {
   const out: string[] = [];
   if (def.slot === 'primary' || def.slot === 'secondary') {
-    out.push(def.slot === 'primary' ? 'Auto-fires at the nearest infected. LMB focuses the threat nearest the cursor.' : 'Backup trigger: fires while the primary reloads, is empty, or a threat closes within 205 units.');
+    out.push(def.slot === 'primary' ? 'Press 1 or X to select it. Auto-fires at the nearest infected. LMB focuses the threat nearest the cursor.' : 'Press 2 or X to swap to it. Fires at the nearest infected. Also covers you while the primary reloads, is empty, or a threat closes within 205 units.');
     out.push(`Projectile: ${def.projectileKind ?? 'bullet'} · Spread ${def.spread}° · Velocity ${def.projectileSpeed} · Range ${def.range}`);
     if (def.projectiles && def.projectiles > 1) out.push(`${def.projectiles} projectiles per shot`);
     if (def.pierce) out.push(`Pierces ${def.pierce} target${def.pierce > 1 ? 's' : ''}`);
@@ -97,7 +99,7 @@ export class UI {
   private minimapCtx: CanvasRenderingContext2D | null = null;
   private minimapTimer = 0;
   private lastDistrict = '';
-  private loadoutTab: SlotKey = 'primary';
+  private loadoutTab: SlotKey | 'charm' = 'primary';
   private shopCategory: ShopCategory = 'armory';
   private shopInRun = false;
   private resetConfirm = false;
@@ -165,6 +167,7 @@ export class UI {
     // If settings is open, sync controls without rebuilding the DOM.
     const s = this.game.profile.settings;
     document.documentElement.dataset.graphics = s.graphics;
+    document.documentElement.dataset.compact = s.compactHud ? 'true' : 'false';
     this.overlay.querySelectorAll<HTMLElement>('[data-setting-graphics]').forEach((el) => {
       const active = el.dataset.settingGraphics === s.graphics;
       el.classList.toggle('active', active);
@@ -272,7 +275,7 @@ export class UI {
         </div>
         <div class="menu-right">
           <div class="menu-chips">
-            <div class="menu-chip"><i>${icon('crosshair')}</i><div><b>NEAREST THREAT FIRST</b><span>Auto-aim &amp; auto-fire. Hold LMB to focus the target nearest your cursor. Hold X to fire the backup sidearm.</span></div></div>
+            <div class="menu-chip"><i>${icon('crosshair')}</i><div><b>NEAREST THREAT FIRST</b><span>Auto-aim &amp; auto-fire. Hold LMB to focus the target nearest your cursor. Press X to swap between your primary and sidearm.</span></div></div>
             <div class="menu-chip"><i>${icon('weatherStorm')}</i><div><b>LIVING WEATHER</b><span>Rain-slick streets, lightning storms, rolling fog and overcast nights.</span></div></div>
             <div class="menu-chip"><i>${icon('skull')}</i><div><b>FIVE UNIQUE BOSSES</b><span>Colossus, Stalker, Broodmother, Abomination and The Origin.</span></div></div>
           </div>
@@ -288,18 +291,27 @@ export class UI {
   showLoadout() {
     const p = this.game.profile;
     const tab = this.loadoutTab;
-    const list = WEAPON_LIST.filter((w) => w.slot === tab);
-    const selectedId = p.loadout[tab];
-    const selected = WEAPONS[selectedId] ?? list[0];
     const equipped = p.loadout;
+    const charm = CHARMS[p.equippedCharm] ?? CHARMS.none ?? CHARM_LIST[0];
     const tabsHtml = (['primary', 'secondary', 'melee', 'utility'] as SlotKey[]).map((slot) => {
       const cur = WEAPONS[equipped[slot]];
+      const key = slot === 'melee' ? 'Q' : slot === 'utility' ? 'E' : slot === 'primary' ? '1' : '2';
       return `<button class="ld-tab ${slot === tab ? 'active' : ''}" type="button" data-action="loadout-tab" data-slot="${slot}">
         <span class="ld-tab-ico">${icon(cur.icon)}</span>
         <span class="ld-tab-copy"><small>${SLOT_LABELS[slot]}</small><b>${escapeHtml(cur.name)}</b></span>
-        <kbd>${slot === 'melee' ? 'Q' : slot === 'utility' ? 'E' : 'AUTO'}</kbd>
+        <kbd>${key}</kbd>
       </button>`;
-    }).join('');
+    }).join('') + `<button class="ld-tab ld-tab-charm ${tab === 'charm' ? 'active' : ''}" type="button" data-action="loadout-tab" data-slot="charm">
+        <span class="ld-tab-ico">${icon(charm.icon)}</span>
+        <span class="ld-tab-copy"><small>GUN CHARM</small><b>${escapeHtml(charm.name)}</b></span>
+      </button>`;
+    if (tab === 'charm') {
+      this.setOverlay(this.charmLoadoutHtml(p, tabsHtml, charm), 'loadout');
+      return;
+    }
+    const list = WEAPON_LIST.filter((w) => w.slot === tab);
+    const selectedId = p.loadout[tab];
+    const selected = WEAPONS[selectedId] ?? list[0];
     const cardsHtml = list.map((w) => {
       const owned = p.unlockedWeapons.includes(w.id);
       const isEq = equipped[tab] === w.id;
@@ -350,6 +362,56 @@ export class UI {
       </div>`,
       'loadout',
     );
+  }
+
+  // ─────────────── loadout: weapon charms ───────────────
+
+  private charmLoadoutHtml(p: Profile, tabsHtml: string, charm: CharmDef): string {
+    const cardsHtml = CHARM_LIST.map((c) => {
+      const owned = p.unlockedCharms.includes(c.id);
+      const isEq = p.equippedCharm === c.id;
+      return `<article class="ld-card charm-card ${isEq ? 'equipped' : ''} ${owned ? '' : 'locked'}" style="--rc:${c.color}">
+        <div class="ld-card-top">
+          <span class="ld-rarity" style="color:${c.color}">${c.price === 0 ? 'STARTER' : 'CHARM'}</span>
+          ${isEq ? '<span class="ld-eq-tag">EQUIPPED</span>' : owned ? '<span class="ld-owned-tag">OWNED</span>' : `<span class="ld-price">${icon('coin')} ${fmt(c.price)}</span>`}
+        </div>
+        <div class="ld-card-icon charm-card-icon" style="--c1:${c.color};--c2:${c.color2};--cg:${c.glow}"><span class="charm-chain"></span><span class="charm-ico">${icon(c.icon)}</span></div>
+        <div class="ld-card-name">${escapeHtml(c.name)}</div>
+        <p class="ld-card-tag">${escapeHtml(c.tagline)}</p>
+        ${owned
+          ? `<button class="btn sm ${isEq ? 'ghost' : 'primary'}" type="button" data-action="equip-charm" data-id="${c.id}" ${isEq ? 'disabled' : ''}>${isEq ? 'EQUIPPED' : 'EQUIP'}</button>`
+          : `<button class="btn sm ghost charm-buy" type="button" data-action="buy-charm" data-id="${c.id}">${icon('coin')} UNLOCK · ${fmt(c.price)}</button>`}
+      </article>`;
+    }).join('');
+    return `<div class="screen pane-screen">
+        <header class="pane-head">
+          <div><span class="eyebrow">ARMORY // PERSONAL TOUCH</span><h2>LOADOUT</h2></div>
+          <div class="pane-meta"><span class="bank-chip">${icon('coin')} <b>${fmt(p.coins)}</b> BANK</span><button class="btn ghost" type="button" data-action="back">${icon('close')} BACK <kbd>ESC</kbd></button></div>
+        </header>
+        <div class="ld-tabs">${tabsHtml}</div>
+        <div class="ld-body">
+          <aside class="ld-detail charm-detail" style="--rc:${charm.color}">
+            <div class="ld-detail-art charm-detail-art" style="--c1:${charm.color};--c2:${charm.color2};--cg:${charm.glow}">
+              <div class="ld-detail-rays"></div>
+              <div class="charm-big" style="--c1:${charm.color};--c2:${charm.color2};--cg:${charm.glow}"><span class="charm-chain"></span><span class="charm-ico">${icon(charm.icon)}</span></div>
+              <span class="ld-detail-rarity" style="color:${charm.color}">EQUIPPED CHARM</span>
+            </div>
+            <div class="ld-detail-name">${escapeHtml(charm.name)}</div>
+            <div class="ld-detail-code">HANGS FROM YOUR WEAPON</div>
+            <p class="ld-detail-desc">${escapeHtml(charm.tagline)}</p>
+            <div class="ld-mech"><h4>HOW IT WORKS</h4><ul>
+              <li>Purely cosmetic. It never changes damage, speed or luck.</li>
+              <li>It swings from your gun as you move and kicks when you fire.</li>
+              <li>Separate from the green, red and gold charm pickups that fill your upgrade bar.</li>
+            </ul></div>
+          </aside>
+          <main class="ld-list-wrap">
+            <div class="ld-list-head"><h3>GUN CHARMS</h3><span>${p.unlockedCharms.length} / ${CHARM_LIST.length} OWNED</span></div>
+            <div class="ld-grid charm-grid">${cardsHtml}</div>
+            <div class="ld-tip"><i>${icon('info')}</i> Gun charms are saved to your profile and appear on every weapon, in every run. Unlock new ones with coins.</div>
+          </main>
+        </div>
+      </div>`;
   }
 
   // ─────────────── shop ───────────────
@@ -501,7 +563,7 @@ export class UI {
         <div class="set-copy"><b>${label}</b><span>${desc}</span></div>
         <div class="set-control range-wrap"><input type="range" min="0" max="100" step="1" value="${Math.round(s[key] * 100)}" data-setting-range="${key}" aria-label="${label}" /><span class="range-val">${Math.round(s[key] * 100)}%</span></div>
       </div>`;
-    const toggle = (key: 'screenShake' | 'damageNumbers' | 'showMinimap', label: string, desc: string) => `
+    const toggle = (key: 'screenShake' | 'damageNumbers' | 'showMinimap' | 'compactHud', label: string, desc: string) => `
       <div class="set-row">
         <div class="set-copy"><b>${label}</b><span>${desc}</span></div>
         <label class="switch"><input type="checkbox" data-setting-toggle="${key}" ${s[key] ? 'checked' : ''} aria-label="${label}" /><span class="switch-track"><i></i></span></label>
@@ -527,6 +589,7 @@ export class UI {
               <div class="set-copy"><b>Touch controls</b><span>On-screen stick and buttons. AUTO shows them on touch screens, ON forces them on, OFF hides them.</span></div>
               <div class="set-control seg">${TOUCH_MODES.map((q: TouchMode) => `<button type="button" class="seg-btn ${s.touchControls === q ? 'active' : ''}" data-setting-touch="${q}" aria-pressed="${s.touchControls === q}">${q.toUpperCase()}</button>`).join('')}</div>
             </div>
+            ${toggle('compactHud', 'Compact display', 'Shrinks the HUD, weapon dock, minimap and touch controls so more of the city stays visible.')}
             ${toggle('screenShake', 'Screen shake', 'Impact shake from explosions, bosses and heavy weapons.')}
             ${toggle('damageNumbers', 'Damage numbers', 'Floating damage values on hit. Headshot callouts stay visible.')}
             ${toggle('showMinimap', 'Minimap', 'Tactical city minimap in the bottom-right corner.')}
@@ -537,8 +600,9 @@ export class UI {
               <div class="controls-grid kb-only">
                 <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Move (or arrow keys)</span></div>
                 <div><kbd>LMB</kbd><span>Focus fire on threat nearest cursor</span></div>
-                <div><kbd>X</kbd><span>Hold to fire the secondary sidearm</span></div>
-                <div><kbd>R</kbd><span>Reload primary, then secondary</span></div>
+                <div><kbd>X</kbd><kbd>Tab</kbd><span>Switch between primary and sidearm</span></div>
+                <div><kbd>1</kbd><kbd>2</kbd><span>Select primary / sidearm directly</span></div>
+                <div><kbd>R</kbd><span>Reload the selected gun, then the other</span></div>
                 <div><kbd>Q</kbd><span>Melee strike at nearest infected</span></div>
                 <div><kbd>E</kbd><span>Use utility at cursor</span></div>
                 <div><kbd>RMB</kbd><span>Alternate utility trigger</span></div>
@@ -553,7 +617,7 @@ export class UI {
                 <div><kbd>RELOAD</kbd><span>Top up the magazine early</span></div>
                 <div><kbd>MELEE</kbd><span>Swing at the nearest infected</span></div>
                 <div><kbd>UTILITY</kbd><span>Use utility at your aim point</span></div>
-                <div><kbd>SIDEARM</kbd><span>Hold to fire the backup gun</span></div>
+                <div><kbd>SWAP</kbd><span>Tap to switch between primary and sidearm</span></div>
                 <div><kbd>SHOP</kbd><span>Top-right button opens the shop</span></div>
                 <div><kbd>PAUSE</kbd><span>Top-right button pauses the run</span></div>
               </div>
@@ -600,14 +664,15 @@ export class UI {
             <button class="btn primary wide" type="button" data-action="resume">${icon('play')} RESUME <kbd>ESC</kbd></button>
             ${run.mode === 'normal' ? `<button class="btn wide" type="button" data-action="pause-shop">${icon('shop')} SHOP <kbd>B</kbd></button>` : ''}
             <button class="btn wide" type="button" data-action="pause-settings">${icon('settings')} SETTINGS</button>
+            <button class="btn wide" type="button" data-action="toggle-compact">${icon('eye')} COMPACT DISPLAY <span class="pc-state ${g.profile.settings.compactHud ? 'on' : ''}">${g.profile.settings.compactHud ? 'ON' : 'OFF'}</span></button>
             <button class="btn wide" type="button" data-action="restart">${icon('reload')} RESTART RUN</button>
             <button class="btn wide danger-ghost" type="button" data-action="to-menu">${icon('close')} MAIN MENU</button>
           </div>
           <div class="pause-foot kb-only">
-            <span><kbd>WASD</kbd> MOVE</span><span><kbd>LMB</kbd> FOCUS FIRE</span><span><kbd>R</kbd> RELOAD</span><span><kbd>Q</kbd> MELEE</span><span><kbd>E</kbd> UTILITY</span><span><kbd>X</kbd> SIDEARM</span>
+            <span><kbd>WASD</kbd> MOVE</span><span><kbd>LMB</kbd> FOCUS FIRE</span><span><kbd>X</kbd> SWAP GUN</span><span><kbd>R</kbd> RELOAD</span><span><kbd>Q</kbd> MELEE</span><span><kbd>E</kbd> UTILITY</span>
           </div>
           <div class="pause-foot touch-only">
-            <span><kbd>STICK</kbd> MOVE</span><span><kbd>DRAG</kbd> AIM</span><span><kbd>RELOAD</kbd> MAGAZINE</span><span><kbd>MELEE</kbd> STRIKE</span><span><kbd>UTILITY</kbd> USE</span><span><kbd>SIDEARM</kbd> HOLD</span>
+            <span><kbd>STICK</kbd> MOVE</span><span><kbd>DRAG</kbd> AIM</span><span><kbd>SWAP</kbd> SWITCH GUN</span><span><kbd>RELOAD</kbd> MAGAZINE</span><span><kbd>MELEE</kbd> STRIKE</span><span><kbd>UTILITY</kbd> USE</span>
           </div>
           ${boss ? `<div class="pause-boss">ACTIVE BOSS: <b style="color:${boss.boss!.def.accent}">${boss.boss!.def.name}</b></div>` : ''}
         </div>
@@ -714,12 +779,14 @@ export class UI {
           <h2>YOU ARE READY</h2>
           <p>You know how to move, let your weapon work, reload under pressure, collect supplies and charms, choose upgrades, spend coins and read the danger level.</p>
           <div class="complete-keys kb-only">
-            <div><kbd>WASD</kbd><span>MOVE</span></div><div><kbd>LMB</kbd><span>FOCUS FIRE</span></div><div><kbd>R</kbd><span>RELOAD</span></div>
-            <div><kbd>Q</kbd><span>MELEE</span></div><div><kbd>E</kbd><span>UTILITY</span></div><div><kbd>B</kbd><span>SHOP</span></div>
+            <div><kbd>WASD</kbd><span>MOVE</span></div><div><kbd>LMB</kbd><span>FOCUS FIRE</span></div><div><kbd>X</kbd><span>SWAP GUN</span></div>
+            <div><kbd>R</kbd><span>RELOAD</span></div><div><kbd>Q</kbd><span>MELEE</span></div><div><kbd>E</kbd><span>UTILITY</span></div>
+            <div><kbd>B</kbd><span>SHOP</span></div>
           </div>
           <div class="complete-keys touch-only">
-            <div><kbd>STICK</kbd><span>MOVE</span></div><div><kbd>DRAG</kbd><span>AIM</span></div><div><kbd>RELOAD</kbd><span>RELOAD</span></div>
-            <div><kbd>MELEE</kbd><span>STRIKE</span></div><div><kbd>UTILITY</kbd><span>USE</span></div><div><kbd>SHOP</kbd><span>SHOP</span></div>
+            <div><kbd>STICK</kbd><span>MOVE</span></div><div><kbd>DRAG</kbd><span>AIM</span></div><div><kbd>SWAP</kbd><span>SWAP GUN</span></div>
+            <div><kbd>RELOAD</kbd><span>RELOAD</span></div><div><kbd>MELEE</kbd><span>STRIKE</span></div><div><kbd>UTILITY</kbd><span>USE</span></div>
+            <div><kbd>SHOP</kbd><span>SHOP</span></div>
           </div>
           <div class="complete-note"><i>${icon('info')}</i><span>The Fallen City starts calm. Stay mobile, manage your reserves and watch the danger meter climb toward <b>NIGHTMARE</b>.</span></div>
           <div class="complete-actions">
@@ -895,7 +962,7 @@ export class UI {
         else g.enterMenu();
         break;
       case 'loadout-tab': {
-        const slot = btn.dataset.slot as SlotKey;
+        const slot = btn.dataset.slot as SlotKey | 'charm' | undefined;
         if (slot) {
           this.loadoutTab = slot;
           g.audio.play('click');
@@ -907,6 +974,16 @@ export class UI {
         const slot = btn.dataset.slot as SlotKey;
         const id = btn.dataset.id;
         if (slot && id) g.equipFromLoadout(slot, id);
+        break;
+      }
+      case 'equip-charm': {
+        const id = btn.dataset.id;
+        if (id) g.equipCharm(id);
+        break;
+      }
+      case 'buy-charm': {
+        const id = btn.dataset.id;
+        if (id) g.buyCharm(id);
         break;
       }
       case 'goto-shop':
@@ -933,6 +1010,10 @@ export class UI {
       case 'resume': g.resumeGame(); break;
       case 'pause-shop': g.openShopInRun(); break;
       case 'pause-settings': g.openSettings('paused'); break;
+      case 'toggle-compact':
+        g.setSetting('compactHud', !g.profile.settings.compactHud);
+        this.showPause();
+        break;
       case 'restart': g.restartRun(); break;
       case 'to-menu': g.exitToMenu(); break;
       case 'pick-upgrade': {
@@ -985,7 +1066,7 @@ export class UI {
     const target = e.target as HTMLInputElement | null;
     if (!target) return;
     if (target.matches('[data-setting-toggle]')) {
-      const key = target.dataset.settingToggle as 'screenShake' | 'damageNumbers' | 'showMinimap';
+      const key = target.dataset.settingToggle as 'screenShake' | 'damageNumbers' | 'showMinimap' | 'compactHud';
       this.game.setSetting(key, target.checked);
     }
   }
@@ -1149,8 +1230,8 @@ export class UI {
         </div>`;
       };
       this.$['slot-chips'].innerHTML =
-        chip('primary', 'PRIMARY', 'AUTO', cur === 'primary') +
-        chip('secondary', 'SECONDARY', 'AUTO', cur === 'secondary') +
+        chip('primary', 'PRIMARY', '1', cur === 'primary') +
+        chip('secondary', 'SIDEARM', '2', cur === 'secondary') +
         chip('melee', 'MELEE', 'Q', false) +
         chip('utility', 'UTILITY', 'E', false);
     }
