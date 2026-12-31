@@ -257,7 +257,7 @@ export const UPGRADES: UpgradeDef[] = [
   },
   {
     id: 'field_medic', name: 'Field Medic', category: 'PLAYER', icon: 'medkit',
-    description: 'All healing restores more health.',
+    description: 'All healing and out-of-combat regeneration restore more health.',
     tiers: {
       common: { v: 0.12, effect: '+12% healing received' },
       uncommon: { v: 0.2, effect: '+20% healing received' },
@@ -267,7 +267,7 @@ export const UPGRADES: UpgradeDef[] = [
     },
     apply: (s, v) => { s.healingMult += v; },
     preview: (s, v) => `Healing effectiveness ${Math.round(s.healingMult * 100)}% → ${Math.round((s.healingMult + v) * 100)}%`,
-    scanner: (s, v) => `A 45 HP Medkit charge heals ${Math.round(45 * s.healingMult)} → ${Math.round(45 * (s.healingMult + v))} HP · health pickups scale too`,
+    scanner: (s, v) => `A 45 HP Medkit charge heals ${Math.round(45 * s.healingMult)} → ${Math.round(45 * (s.healingMult + v))} HP · health pickups and passive regeneration scale too`,
   },
   {
     id: 'split_shot', name: 'Split Shot', category: 'COMBAT', icon: 'split', maxStacks: 3,

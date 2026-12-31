@@ -4,6 +4,8 @@ import { inflateCoins } from '../data/economy';
 import { CHARMS, DEFAULT_CHARM, STARTER_CHARMS } from '../data/charms';
 import { STARTER_ULTIMATES } from '../data/ultimates';
 import { DEFAULT_AVATAR, AVATARS } from '../data/avatars';
+import { DEFAULT_KEYBINDS, sanitizeKeybinds } from './keybinds';
+import type { BindAction } from './keybinds';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export const GRAPHICS_PRESETS: GraphicsQuality[] = ['low', 'medium', 'high'];
@@ -22,6 +24,8 @@ export interface Settings {
   compactHud: boolean;
   autoFire: boolean;
   hardcore: boolean;
+  /** Desktop key bindings, one key code per action. */
+  keybinds: Record<BindAction, string>;
 }
 
 export interface Stats {
@@ -84,6 +88,7 @@ const defaultSettings = (): Settings => ({
   compactHud: false,
   autoFire: true,
   hardcore: false,
+  keybinds: { ...DEFAULT_KEYBINDS },
 });
 
 const defaultStats = (): Stats => ({
@@ -146,6 +151,7 @@ export const loadProfile = (): Profile => {
     p.settings.compactHud = Boolean(p.settings.compactHud);
     p.settings.autoFire = p.settings.autoFire !== false;
     p.settings.hardcore = Boolean(p.settings.hardcore);
+    p.settings.keybinds = sanitizeKeybinds((parsed.settings as Partial<Settings> | undefined)?.keybinds);
     if (!AVATARS[p.avatar]) p.avatar = DEFAULT_AVATAR;
     p.unlockedWeapons = Array.from(new Set([...STARTER_WEAPONS, ...(Array.isArray(parsed.unlockedWeapons) ? parsed.unlockedWeapons : [])])).filter(
       (id) => !!WEAPONS[id] && !WEAPONS[id].tutorialOnly,

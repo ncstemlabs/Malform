@@ -118,8 +118,8 @@ const TXT: Record<TutorialStepId, { title: string; text: string; hint: string; h
   },
   move: {
     title: 'MOVE',
-    text: 'Use WASD, the arrow keys or the left stick to move. Reach the glowing beacon.',
-    hint: 'W A S D  /  ARROWS',
+    text: 'Use {moveKeys}, the arrow keys or the left stick to move. Reach the glowing beacon.',
+    hint: '{moveKeys}  /  ARROWS',
     hintTouch: 'LEFT STICK  =  MOVE',
   },
   fire: {
@@ -136,8 +136,8 @@ const TXT: Record<TutorialStepId, { title: string; text: string; hint: string; h
   },
   reload: {
     title: 'RELOAD',
-    text: 'When a magazine runs dry you must reload. Watch the ring around you, then press R or tap RELOAD to top up early.',
-    hint: 'R  =  RELOAD',
+    text: 'When a magazine runs dry you must reload. Watch the ring around you, then press {reload} or tap RELOAD to top up early.',
+    hint: '{reload}  =  RELOAD',
     hintTouch: 'TAP THE RELOAD BUTTON',
   },
   supplies: {

@@ -106,7 +106,7 @@ export const addArc = (game: Game, x1: number, y1: number, x2: number, y2: numbe
 
 export const addTelegraph = (
   game: Game, kind: 'circle' | 'line', x: number, y: number, radius: number, duration: number, damage: number, color: string,
-  source: 'boss' | 'brute', opts: { x2?: number; y2?: number; width?: number } = {},
+  source: 'boss' | 'brute' | 'lightning', opts: { x2?: number; y2?: number; width?: number } = {},
 ) => {
   const t: Telegraph = {
     id: game.nextId(), kind, x, y, radius, timer: duration, duration, color, damage, source, resolved: false,
@@ -207,15 +207,24 @@ export const updateWorldFx = (game: Game, dt: number) => {
       if (t.damage > 0) {
         if (t.kind === 'circle') hitPlayer = dist(p.x, p.y, t.x, t.y) < t.radius + p.radius * 0.45;
         else hitPlayer = segmentCircleHit(t.x, t.y, t.x2 ?? t.x, t.y2 ?? t.y, p.x, p.y, (t.width ?? 44) * 0.55 + p.radius * 0.6);
-        if (hitPlayer) damagePlayer(game, t.damage, t.x, t.y, 'boss');
+        if (hitPlayer) damagePlayer(game, t.damage, t.x, t.y, t.source === 'lightning' ? 'lightning' : 'boss');
         // Impact FX
-        if (t.kind === 'circle') {
-          spawnShockwave(game, t.x, t.y, t.radius * 0.25, t.radius * 1.12, 0.38, t.color, 5);
-          spawnBurst(game, t.x, t.y, 12, t.color, 240, 0.45, 'flame');
-          spawnBurst(game, t.x, t.y, 8, '#5a5048', 140, 0.6, 'dust');
+        if (t.kind === 'circle' && t.source === 'lightning') {
+          addArc(game, t.x + rand(-76, 76), t.y - 340, t.x, t.y, '#e6f4ff', 5, 0.3, 30);
+          addArc(game, t.x + rand(-96, 96), t.y - 300, t.x, t.y, '#9bd7ff', 2.5, 0.24, 38);
+          spawnShockwave(game, t.x, t.y, 12, t.radius * 1.35, 0.42, '#cfeaff', 4);
+          spawnBurst(game, t.x, t.y, 16, '#d6efff', 280, 0.5, 'spark');
+          game.audio.play('shock', 0.8);
+          game.addShake(3);
+        } else {
+          if (t.kind === 'circle') {
+            spawnShockwave(game, t.x, t.y, t.radius * 0.25, t.radius * 1.12, 0.38, t.color, 5);
+            spawnBurst(game, t.x, t.y, 12, t.color, 240, 0.45, 'flame');
+            spawnBurst(game, t.x, t.y, 8, '#5a5048', 140, 0.6, 'dust');
+          }
+          game.audio.play('boss_slam', 0.55);
+          game.addShake(4);
         }
-        game.audio.play('boss_slam', 0.55);
-        game.addShake(4);
       } else if (t.source === 'boss' && t.color === '#ff6ec7') {
         spawnBurst(game, t.x, t.y, 8, '#ff6ec7', 120, 0.4, 'spark');
       }

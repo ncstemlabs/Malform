@@ -20,11 +20,11 @@ export interface WeatherDef {
 }
 
 export const WEATHER_DEFS: Record<WeatherKind, WeatherDef> = {
-  clear: { label: 'CLEAR', blurb: 'Quiet night', eventTag: 'CALM', effect: 'The skies open up. Full visibility.', params: { rain: 0, wet: 0.12, fog: 0, cloud: 0.05, storm: 0, wind: 0.18 } },
-  overcast: { label: 'OVERCAST', blurb: 'Heavy clouds', eventTag: 'CLOUD COVER', effect: 'Heavy clouds roll in. Rain may follow.', params: { rain: 0.04, wet: 0.4, fog: 0.08, cloud: 0.68, storm: 0, wind: 0.34 } },
-  rain: { label: 'RAIN', blurb: 'Wet streets', eventTag: 'RAIN', effect: 'Wet streets and slick reflections. Storms can follow.', params: { rain: 0.72, wet: 1, fog: 0.14, cloud: 0.82, storm: 0, wind: 0.55 } },
-  storm: { label: 'THUNDERSTORM', blurb: 'Lightning strikes', eventTag: 'SEVERE', effect: 'Lightning strikes the infected near you.', params: { rain: 1, wet: 1, fog: 0.18, cloud: 0.96, storm: 1, wind: 0.92 } },
-  fog: { label: 'FOG', blurb: 'Low visibility', eventTag: 'LOW VISIBILITY', effect: 'Dense fog. Threats appear late.', params: { rain: 0.06, wet: 0.7, fog: 1, cloud: 0.62, storm: 0, wind: 0.1 } },
+  clear: { label: 'CLEAR', blurb: 'Quiet night', eventTag: 'CALM', effect: 'The skies open up. Full visibility and steady footing.', params: { rain: 0, wet: 0.12, fog: 0, cloud: 0.05, storm: 0, wind: 0.18 } },
+  overcast: { label: 'OVERCAST', blurb: 'Heavy clouds', eventTag: 'CLOUD COVER', effect: 'Heavy clouds roll in. No penalty, but rain may follow.', params: { rain: 0.04, wet: 0.4, fog: 0.08, cloud: 0.68, storm: 0, wind: 0.34 } },
+  rain: { label: 'RAIN', blurb: 'Slick · +8% speed', eventTag: 'RAIN', effect: 'Rain: wet streets speed you up 8%, but you slide and stop slower. Storms can follow.', params: { rain: 0.72, wet: 1, fog: 0.14, cloud: 0.82, storm: 0, wind: 0.55 } },
+  storm: { label: 'THUNDERSTORM', blurb: 'Strikes everyone', eventTag: 'SEVERE', effect: 'Thunderstorm: lightning hits infected and can hit you. Wind widens your weapon spread.', params: { rain: 1, wet: 1, fog: 0.18, cloud: 0.96, storm: 1, wind: 0.92 } },
+  fog: { label: 'FOG', blurb: 'Low visibility', eventTag: 'LOW VISIBILITY', effect: 'Fog: dense fog cuts your targeting range by 20%. Threats appear late and aim is harder.', params: { rain: 0.06, wet: 0.7, fog: 1, cloud: 0.62, storm: 0, wind: 0.1 } },
 };
 
 interface RainDrop {

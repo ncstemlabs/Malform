@@ -8,7 +8,10 @@ import { RARITIES, rarityWeights } from '../data/upgrades';
 import type { UpgradeCard } from '../data/upgrades';
 import { SHOP_CATEGORIES, SHOP_ITEMS, getShopView, getResearchView, RESEARCH_WEAPONS } from '../data/shop';
 import type { ShopCategory, ShopItem } from '../data/shop';
+import { REGEN_RATE } from '../game/run';
 import type { RunState } from '../game/run';
+import { KEYBIND_DEFS, RESERVED_KEYS, keyLabel } from '../core/keybinds';
+import type { BindAction } from '../core/keybinds';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
 import { CHARMS, CHARM_LIST } from '../data/charms';
 import { ULTIMATE_LIST, ULTIMATES } from '../data/ultimates';
@@ -60,7 +63,7 @@ interface TourSpot {
 const TOUR_SPOTS: TourSpot[] = [
   {
     id: 'vitals', title: 'VITALS', selector: '.hud-tl', prefer: 'right',
-    text: 'This is your health. Medkits restore it, but never above your maximum. Low health pulses red with a warning. The weather pill shows rain, fog, storms and lightning that strikes infected.',
+    text: 'This is your health. After 5 seconds without damage you regenerate 2% of maximum health each second. Medkits restore more, but never above your maximum. Low health pulses red with a warning. The weather pill shows rain, fog, storms and lightning that strikes infected and you.',
   },
   {
     id: 'danger', title: 'DANGER LEVEL', selector: '#danger-root', prefer: 'below',
@@ -68,7 +71,7 @@ const TOUR_SPOTS: TourSpot[] = [
   },
   {
     id: 'topright', title: 'TIME · LOOT · SHOP', selector: '.hud-tr', prefer: 'below',
-    text: 'Survival time, coins, zombie heads, kills and the next boss. A boss arrives when its timer OR its kill count is reached. SHOP (B) spends coins mid-run: supplies, relics, ultimates, global upgrades and training. ESC pauses.',
+    text: 'Survival time, coins, zombie heads, kills and the next boss. A boss arrives when its timer OR its kill count is reached. SHOP ({shop}) spends coins mid-run: supplies, relics, ultimates, global upgrades and training. {pause} pauses.',
     textTouch: 'Survival time, coins, zombie heads, kills and the next boss. A boss arrives when its timer OR its kill count is reached. Tap SHOP to spend coins mid-run: supplies, relics, ultimates, global upgrades and training. Tap PAUSE to pause.',
   },
   {
@@ -77,7 +80,7 @@ const TOUR_SPOTS: TourSpot[] = [
   },
   {
     id: 'ult', title: 'ULTIMATE', selector: '#ult-panel', prefer: 'right',
-    text: 'Kills (+0.32), fast chains, charms (+0.55 per point), headshots (+0.18), bosses (+10) and revives (+15) fill this bar. When it is full press F (or tap ULT) to unleash your equipped ultimate. Buy and equip 8 ultimates in Shop → ULTIMATES. Overdrive is free.',
+    text: 'Kills (+0.32), fast chains, charms (+0.55 per point), headshots (+0.18), bosses (+10) and revives (+15) fill this bar. When it is full press {ultimate} (or tap ULT) to unleash your equipped ultimate. Buy and equip 8 ultimates in Shop → ULTIMATES. Overdrive is free.',
     textTouch: 'Kills (+0.32), fast chains, charms (+0.55 per point), headshots (+0.18), bosses (+10) and revives (+15) fill this bar. When it is full tap ULT to unleash your equipped ultimate. Buy and equip 8 ultimates in Shop → ULTIMATES. Overdrive is free.',
   },
   {
@@ -86,7 +89,7 @@ const TOUR_SPOTS: TourSpot[] = [
   },
   {
     id: 'weapon', title: 'WEAPON DOCK', selector: '#weapon-dock', prefer: 'right',
-    text: 'These four cards are your equipment slots: primary (1), sidearm (2), melee (3) and utility (4). Click or tap a card, scroll the mouse wheel, or press 1–4 to select one. The big card shows the selected gun: magazine, reserve and reload. R reloads. Melee uses swings, not ammo. Utility uses charges. X swaps guns, Q melee, E utility, T toggles auto-fire.',
+    text: 'These four cards are your equipment slots: primary ({slotPrimary}), sidearm ({slotSecondary}), melee ({slotMelee}) and utility ({slotUtility}). Click or tap a card, scroll the mouse wheel, or press those keys to select one. The big card shows the selected gun: magazine, reserve and reload. {reload} reloads. Melee uses swings, not ammo. Utility uses charges. {swap} swaps guns, {melee} melee, {utility} utility, {autoFire} toggles auto-fire.',
     textTouch: 'These four cards are your equipment slots: primary, sidearm, melee and utility. Tap a card to select one. The big card shows the selected gun: magazine, reserve and reload. RELOAD reloads the selected gun. Melee uses swings, not ammo. Utility uses charges. SWAP switches between your two guns, and the MELEE and UTILITY buttons quick-use them.',
   },
   {
@@ -188,10 +191,10 @@ const statBars = (def: WeaponDef, phase = 1): { label: string; pct: number; valu
   ];
 };
 
-const mechanicsFor = (def: WeaponDef): string[] => {
+const mechanicsFor = (def: WeaponDef, key: (a: BindAction) => string): string[] => {
   const out: string[] = [];
   if (def.slot === 'primary' || def.slot === 'secondary') {
-    out.push(def.slot === 'primary' ? 'Slot 1. Press 1, scroll the mouse wheel or tap its slot card to select it (X swaps guns). Auto-fires at the nearest infected. LMB focuses the threat nearest the cursor.' : 'Slot 2. Press 2, scroll the mouse wheel or tap its slot card to select it (X swaps guns). Fires at the nearest infected. Also covers you while the primary reloads, is empty, or a threat closes within 205 units.');
+    out.push(def.slot === 'primary' ? `Slot 1. Press ${key('slotPrimary')}, scroll the mouse wheel or tap its slot card to select it (${key('swap')} swaps guns). Auto-fires at the nearest infected. LMB focuses the threat nearest the cursor.` : `Slot 2. Press ${key('slotSecondary')}, scroll the mouse wheel or tap its slot card to select it (${key('swap')} swaps guns). Fires at the nearest infected. Also covers you while the primary reloads, is empty, or a threat closes within 205 units.`);
     out.push(`Projectile: ${def.projectileKind ?? 'bullet'} · Spread ${def.spread}° · Velocity ${def.projectileSpeed} · Range ${def.range}`);
     if (def.projectiles && def.projectiles > 1) out.push(`${def.projectiles} projectiles per shot`);
     if (def.pierce) out.push(`Pierces ${def.pierce} target${def.pierce > 1 ? 's' : ''}`);
@@ -199,17 +202,17 @@ const mechanicsFor = (def: WeaponDef): string[] => {
     if (def.burst && def.burst > 1) out.push(`${def.burst}-round burst · ${def.burstDelay}s between rounds`);
     if (def.movePenalty && def.movePenalty < 1) out.push(`Movement slowed to ${Math.round(def.movePenalty * 100)}% while firing`);
   } else if (def.slot === 'melee') {
-    out.push('Slot 3. Press 3 to make melee your active trigger, or Q to swing once. Swings at the nearest infected in reach, or toward the cursor. Closest target-first.');
+    out.push(`Slot 3. Press ${key('slotMelee')} to make melee your active trigger, or ${key('melee')} to swing once. Swings at the nearest infected in reach, or toward the cursor. Closest target-first.`);
     out.push(`${def.arc}° arc · ${def.reach} reach · ${def.charges} swings · regenerates 1 swing every ${def.chargeRegen}s`);
     out.push('Melee weapons use swings, not ammo. Melee kills refund 1 swing. When empty you must wait to recharge.');
     if (def.meleeEffect === 'bleed') out.push(`Applies bleed: ${def.bleedDps} damage/s for ${def.bleedTime}s`);
     if (def.meleeEffect === 'stun') out.push(`Stuns targets for ${def.stunTime}s (bosses resist)`);
   } else {
-    if (def.utilityKind === 'grenade') out.push('Press E or RMB to throw at the cursor. Fuse 0.55s · 150 radius · 150 damage · heavy knockback.');
-    if (def.utilityKind === 'molotov') out.push('Press E or RMB. Creates a burning pool for 5s: 26 damage/s, sets infected alight.');
-    if (def.utilityKind === 'medkit') out.push('Press E. Instantly restores 45 health (scaled by healing upgrades). Cannot be used at full health.');
-    if (def.utilityKind === 'shock_mine') out.push('Press E or RMB to place. Triggers when infected approach: 196 radius burst, 60 damage, 2.2s stun, 55% slow field.');
-    if (def.utilityKind === 'drone') out.push('Press E. Deploys a Watcher Drone for 16s that orbits you, paints targets with a lock-on beam and fires (26 damage at 4.2 shots/s, 520 range).');
+    if (def.utilityKind === 'grenade') out.push(`Press ${key('utility')} or RMB to throw at the cursor. Fuse 0.55s · 150 radius · 150 damage · heavy knockback.`);
+    if (def.utilityKind === 'molotov') out.push(`Press ${key('utility')} or RMB. Creates a burning pool for 5s: 26 damage/s, sets infected alight.`);
+    if (def.utilityKind === 'medkit') out.push(`Press ${key('utility')}. Instantly restores 45 health (scaled by healing upgrades and regeneration upgrades). Cannot be used at full health.`);
+    if (def.utilityKind === 'shock_mine') out.push(`Press ${key('utility')} or RMB to place. Triggers when infected approach: 196 radius burst, 60 damage, 2.2s stun, 55% slow field.`);
+    if (def.utilityKind === 'drone') out.push(`Press ${key('utility')}. Deploys a Watcher Drone for 16s that orbits you, paints targets with a lock-on beam and fires (26 damage at 4.2 shots/s, 520 range).`);
     out.push(`Slot 4. Charges: ${def.charges} · Use delay ${def.useCooldown}s · Refill with utility charges from ammo boxes or a Full Resupply in the shop`);
   }
   return out;
@@ -228,6 +231,9 @@ export class UI {
   private shopCategory: ShopCategory = 'primary';
   private shopInRun = false;
   private resetConfirm = false;
+  /** Settings → Keybinds: the action waiting for a new key press, if any. */
+  private capturingBind: BindAction | null = null;
+  private bindNotice = '';
   private announceTimer: number | null = null;
   private weatherAlertTimer: number | null = null;
   private bannerUntil = 0;
@@ -256,7 +262,7 @@ export class UI {
     document.getElementById('app')!.appendChild(this.toastLayer);
     hydrateIcons(document);
     const ids = [
-      'hud-hp-fill', 'hud-hp-text', 'hud-weather-icon', 'hud-weather-label', 'hud-weather-blurb', 'hud-adrenaline', 'danger-root', 'danger-label',
+      'hud-hp-fill', 'hud-hp-text', 'hud-weather-icon', 'hud-weather-label', 'hud-weather-blurb', 'hud-adrenaline', 'hud-regen', 'danger-root', 'danger-label',
       'danger-fill', 'danger-pct', 'boss-wrap', 'boss-title-tag', 'boss-phase', 'boss-name', 'boss-fill', 'boss-segs', 'boss-ability', 'boss-intro-bars',
       'hud-timer', 'hud-coins', 'hud-heads', 'hud-kills', 'btn-shop', 'btn-pause', 'hud-next-boss', 'charm-row', 'charm-text', 'charm-level', 'charm-fill',
       'slot-chips', 'wc-icon', 'wc-slot', 'wc-name', 'wc-tags', 'wc-mag', 'wc-reserve', 'wc-reload', 'wc-reload-fill', 'wc-reload-text',
@@ -286,9 +292,25 @@ export class UI {
       this.game.selectEquipSlot(slot);
     });
 
+    // Keybind capture listens on the window in the capture phase so the game never sees the captured key.
+    window.addEventListener('keydown', (e) => this.onBindCaptureKey(e), true);
+    this.syncKeybindHints();
     this.overlay.addEventListener('click', (e) => this.onOverlayClick(e));
     this.overlay.addEventListener('input', (e) => this.onOverlayInput(e));
     this.overlay.addEventListener('change', (e) => this.onOverlayChange(e));
+  }
+
+  /** Keep the static HUD button key hints (SHOP, ULT) in sync with the current keybinds. */
+  syncKeybindHints() {
+    const shopK = this.$['btn-shop']?.querySelector('kbd');
+    if (shopK) shopK.textContent = keyLabel(this.game.input.bind('shop'));
+    const ultK = this.$['ult-btn']?.querySelector('kbd');
+    if (ultK) ultK.textContent = keyLabel(this.game.input.bind('ultimate'));
+    const hint = document.querySelector<HTMLElement>('.hud-hint.kb-only');
+    if (hint) {
+      const k = (a: BindAction) => `<span>${escapeHtml(keyLabel(this.game.input.bind(a)))}</span>`;
+      hint.innerHTML = `${k('slotPrimary')}–${k('slotUtility')} SELECT <i></i> <span>WHEEL</span> CYCLE <i></i> ${k('melee')} MELEE <i></i> ${k('utility')} UTILITY <i></i> ${k('cycleSlot')} TRIGGER <i></i> ${k('reload')} RELOAD <i></i> ${k('ultimate')} ULT <i></i> ${k('autoFire')} AUTO-FIRE`;
+    }
   }
 
   // ─────────────── overlay basics ───────────────
@@ -370,7 +392,7 @@ export class UI {
             <div><span>ELIMINATIONS</span><b>${fmt(st.totalKills)}</b></div>
             <div><span>BOSSES SLAIN</span><b>${fmt(st.bossesDefeated)}</b></div>
           </div>
-          <div class="title-ver">BUILD 1.3.2 <i></i> KEYBOARD · MOUSE · TOUCH <i></i> ${this.game.touch?.isTouchDevice ? 'TOUCH CONTROLS READY' : 'LOCAL PROFILE SAVED'}</div>
+          <div class="title-ver">BUILD 1.3.3 <i></i> KEYBOARD · MOUSE · TOUCH <i></i> ${this.game.touch?.isTouchDevice ? 'TOUCH CONTROLS READY' : 'LOCAL PROFILE SAVED'}</div>
         </div>
       </div>`,
       'title',
@@ -426,7 +448,7 @@ export class UI {
             <div class="menu-chip"><i>${icon('weatherStorm')}</i><div><b>LIVING WEATHER</b><span>Rain-slick streets, lightning storms, rolling fog and overcast nights.</span></div></div>
             <div class="menu-chip"><i>${icon('skull')}</i><div><b>FIVE UNIQUE BOSSES</b><span>Colossus, Stalker, Broodmother, Abomination and The Origin.</span></div></div>
           </div>
-          <div class="menu-version">MALFORM <i></i> BUILD 1.3.2 <i></i> LOCAL PROFILE SAVED</div>
+          <div class="menu-version">MALFORM <i></i> BUILD 1.3.3 <i></i> LOCAL PROFILE SAVED</div>
         </div>
       </div>`,
       'menu',
@@ -490,7 +512,7 @@ export class UI {
       </article>`;
     }).join('');
     const bars = statBars(selected, selectedPhase).map((b) => `<div class="stat-bar"><div class="sb-head"><span>${b.label}</span><b>${b.value}</b></div><div class="sb-track"><i style="width:${Math.round(b.pct * 100)}%"></i></div></div>`).join('');
-    const mechList = mechanicsFor(selected);
+    const mechList = mechanicsFor(selected, (a) => keyLabel(this.game.input.bind(a)));
     if (selectedOwned) mechList.push(`${phaseLabel(selectedPhase)}. Raise weapon phases at the Research Scientist in the Shop with coins and zombie heads.`);
     const mech = mechList.map((m) => `<li>${escapeHtml(m)}</li>`).join('');
     const rc = weaponRarityColor(selected.rarity);
@@ -716,7 +738,7 @@ export class UI {
           <div class="pane-meta">
             <span class="bank-chip">${icon('coin')} <b>${fmt(p.coins)}</b> COINS</span>
             <span class="bank-chip head">${icon('head')} <b>${fmt(p.zombieHeads)}</b> ${p.zombieHeads === 1 ? 'HEAD' : 'HEADS'}</span>
-            <button class="btn ghost" type="button" data-action="close-shop">${icon('close')} ${inRun ? 'CLOSE' : 'BACK'} <kbd>${inRun ? 'B' : 'ESC'}</kbd></button>
+            <button class="btn ghost" type="button" data-action="close-shop">${icon('close')} ${inRun ? 'CLOSE' : 'BACK'} <kbd>${inRun ? escapeHtml(keyLabel(this.game.input.bind('shop'))) : 'ESC'}</kbd></button>
           </div>
         </header>
         <div class="shop-tabs">${catsHtml}</div>
@@ -844,7 +866,7 @@ export class UI {
       ? `<div class="tut-shop-banner done"><i>${icon('check')}</i><div><b>STARTER PISTOL EQUIPPED</b><span>The Noob Pistol is retired for good. Close the shop to continue training.</span></div></div>`
       : `<div class="tut-shop-banner"><i>${icon('info')}</i><div><b>TRAINING OBJECTIVE</b><span>Buy the Starter Pistol. It replaces the Noob Pistol for the rest of training and for every normal run. You cannot leave the shop until you buy it.</span></div></div>`;
     const foot = bought
-      ? `<button class="btn primary" type="button" data-action="close-shop">${icon('check')} CLOSE SHOP &amp; CONTINUE <kbd>B</kbd></button>`
+      ? `<button class="btn primary" type="button" data-action="close-shop">${icon('check')} CLOSE SHOP &amp; CONTINUE <kbd>${escapeHtml(keyLabel(this.game.input.bind('shop')))}</kbd></button>`
       : `<div class="tut-shop-lock">${icon('lock')} ${canAfford ? 'Buy the Starter Pistol to leave the shop.' : `You need ${fmt(TUTORIAL_STARTER_COST - p.coins)} more coins. Kill the infected and walk over their coins.`}</div>`;
     this.setOverlay(
       `<div class="screen pane-screen shop-screen training-shop">
@@ -852,7 +874,7 @@ export class UI {
           <div><span class="eyebrow">TRAINING // FIELD SHOP</span><h2>SHOP</h2></div>
           <div class="pane-meta">
             <span class="bank-chip">${icon('coin')} <b>${fmt(p.coins)}</b> COINS</span>
-            <button class="btn ghost" type="button" data-action="close-shop">${icon('close')} ${inRun ? 'CLOSE' : 'BACK'} <kbd>B</kbd></button>
+            <button class="btn ghost" type="button" data-action="close-shop">${icon('close')} ${inRun ? 'CLOSE' : 'BACK'} <kbd>${escapeHtml(keyLabel(this.game.input.bind('shop')))}</kbd></button>
           </div>
         </header>
         ${banner}
@@ -937,6 +959,13 @@ export class UI {
         <div class="set-copy"><b>${label}</b><span>${desc}</span></div>
         <label class="switch"><input type="checkbox" data-setting-toggle="${key}" ${s[key] ? 'checked' : ''} aria-label="${label}" /><span class="switch-track"><i></i></span></label>
       </div>`;
+    const kb = (a: BindAction) => escapeHtml(keyLabel(this.game.input.bind(a)));
+    const bindsNow = this.game.input.binds;
+    const kbRows = KEYBIND_DEFS.map((d) => {
+      const capturing = this.capturingBind === d.action;
+      return `<div class="kb-row ${capturing ? 'capturing' : ''}"><div class="kb-copy"><b>${escapeHtml(d.label)}</b><span>${escapeHtml(d.hint)}</span></div><button class="kb-btn ${capturing ? 'capturing' : ''}" type="button" data-action="rebind" data-bind="${d.action}">${capturing ? 'PRESS A KEY…' : escapeHtml(keyLabel(bindsNow[d.action]))}</button></div>`;
+    }).join('');
+    const kbStatus = this.capturingBind ? (this.bindNotice || 'PRESS A KEY · ESC CANCELS') : 'CLICK A KEY, THEN PRESS THE NEW KEY. A KEY USED BY ANOTHER ACTION IN THE SAME SCREEN SWAPS WITH IT.';
     this.setOverlay(
       `<div class="screen pane-screen settings-screen">
         <header class="pane-head">
@@ -958,7 +987,7 @@ export class UI {
               <div class="set-copy"><b>Touch controls</b><span>On-screen stick and buttons. AUTO shows them on touch screens, ON forces them on, OFF hides them.</span></div>
               <div class="set-control seg">${TOUCH_MODES.map((q: TouchMode) => `<button type="button" class="seg-btn ${s.touchControls === q ? 'active' : ''}" data-setting-touch="${q}" aria-pressed="${s.touchControls === q}">${q.toUpperCase()}</button>`).join('')}</div>
             </div>
-            ${toggle('autoFire', 'Auto-fire', 'ON: guns fire automatically. OFF: hold LMB / touch aim / trigger to fire. Press T in a run to toggle.')}
+            ${toggle('autoFire', 'Auto-fire', `ON: guns fire automatically. OFF: hold LMB / touch aim / trigger to fire. Press ${keyLabel(this.game.input.bind('autoFire'))} in a run to toggle.`)}
             ${toggle('hardcore', 'Hardcore mode', 'Tougher and deadlier infected, faster spawns and bigger rewards. Applies to the next normal run; revives cost more.')}
             ${toggle('compactHud', 'Compact display', 'Shrinks the HUD, weapon dock, minimap and touch controls so more of the city stays visible.')}
             ${toggle('screenShake', 'Screen shake', 'Impact shake from explosions, bosses and heavy weapons.')}
@@ -966,24 +995,31 @@ export class UI {
             ${toggle('showMinimap', 'Minimap', 'Tactical city minimap in the bottom-right corner.')}
           </section>
           <section class="settings-side">
+            <div class="settings-panel kb-only">
+              <div class="section-title"><span class="eyebrow">DESKTOP CONTROLS</span><h3>KEYBINDS</h3></div>
+              <p class="settings-p kb-status ${this.capturingBind ? 'capturing' : ''}">${escapeHtml(kbStatus)}</p>
+              <div class="kb-grid">${kbRows}</div>
+              <div class="kb-foot"><span>Mouse stays fixed: LMB focus fire · RMB utility · wheel slot cycle. Enter and Esc keep working in menus.</span><button class="btn sm ghost" type="button" data-action="reset-keybinds">${icon('reload')} RESET KEYS</button></div>
+            </div>
             <div class="settings-panel">
               <div class="section-title"><span class="eyebrow">CONTROLS</span><h3>FIELD MANUAL</h3></div>
               <div class="controls-grid kb-only">
-                <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Move (or arrow keys)</span></div>
+                <div><kbd>${kb('moveUp')}</kbd><kbd>${kb('moveLeft')}</kbd><kbd>${kb('moveDown')}</kbd><kbd>${kb('moveRight')}</kbd><span>Move (arrow keys always work)</span></div>
                 <div><kbd>LMB</kbd><span>Focus fire on threat nearest cursor</span></div>
-                <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd><span>Select primary / sidearm / melee / utility</span></div>
+                <div><kbd>${kb('slotPrimary')}</kbd><kbd>${kb('slotSecondary')}</kbd><kbd>${kb('slotMelee')}</kbd><kbd>${kb('slotUtility')}</kbd><span>Select primary / sidearm / melee / utility</span></div>
                 <div><kbd>WHEEL</kbd><span>Cycle equipment slots (or click a slot card)</span></div>
-                <div><kbd>X</kbd><kbd>Tab</kbd><span>Switch between primary and sidearm</span></div>
-                <div><kbd>R</kbd><span>Reload the selected gun, then the other</span></div>
-                <div><kbd>Q</kbd><span>Melee strike at nearest infected</span></div>
-                <div><kbd>E</kbd><span>Quick-use utility at cursor</span></div>
+                <div><kbd>${kb('swap')}</kbd><kbd>Tab</kbd><span>Switch between primary and sidearm</span></div>
+                <div><kbd>${kb('reload')}</kbd><span>Reload the selected gun, then the other</span></div>
+                <div><kbd>${kb('melee')}</kbd><span>Melee strike at nearest infected</span></div>
+                <div><kbd>${kb('utility')}</kbd><span>Quick-use utility at cursor</span></div>
                 <div><kbd>RMB</kbd><span>Alternate utility trigger</span></div>
-                <div><kbd>V</kbd><span>Cycle main trigger: guns → melee → utility</span></div>
-                <div><kbd>F</kbd><span>Use ultimate when the bar is full</span></div>
-                <div><kbd>T</kbd><span>Toggle auto-fire on / off</span></div>
-                <div><kbd>B</kbd><span>Open the Shop (run)</span></div>
-                <div><kbd>ESC</kbd><kbd>P</kbd><span>Pause / back</span></div>
-                <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><span>Select upgrade card</span></div>
+                <div><kbd>${kb('cycleSlot')}</kbd><span>Cycle main trigger: guns → melee → utility</span></div>
+                <div><kbd>${kb('ultimate')}</kbd><span>Use ultimate when the bar is full</span></div>
+                <div><kbd>${kb('autoFire')}</kbd><span>Toggle auto-fire on / off</span></div>
+                <div><kbd>${kb('shop')}</kbd><span>Open the Shop (run)</span></div>
+                <div><kbd>${kb('pause')}</kbd><kbd>P</kbd><span>Pause / back (Esc always works)</span></div>
+                <div><kbd>${kb('upgrade1')}</kbd><kbd>${kb('upgrade2')}</kbd><kbd>${kb('upgrade3')}</kbd><span>Select upgrade card</span></div>
+                <div><kbd>${kb('reroll')}</kbd><span>Reroll upgrade cards with a Second Chance</span></div>
               </div>
               <div class="controls-grid touch-only">
                 <div><kbd>STICK</kbd><span>Left side: move (push far to run)</span></div>
@@ -1002,7 +1038,7 @@ export class UI {
             </div>
             <div class="settings-panel">
               <div class="section-title"><span class="eyebrow">TRAINING</span><h3>TUTORIAL</h3></div>
-              <p class="settings-p">Replay the interactive tutorial at any time. It starts a fresh training run with the weak Noob Pistol and teaches controls, the infected bestiary, powerups, a guided HUD tour (killstreak, ultimate, danger level, slots), movement, auto-fire, coins, reloading, supplies, charms, upgrades and the danger level. New survivors also buy the Starter Pistol in the training shop.</p>
+              <p class="settings-p">Replay the interactive tutorial at any time. It starts a fresh training run with the weak Noob Pistol and teaches controls (change desktop keys in KEYBINDS above), the infected bestiary, powerups, a guided HUD tour (killstreak, ultimate, danger level, slots), movement, auto-fire, coins, reloading, supplies, charms, upgrades and the danger level. New survivors also buy the Starter Pistol in the training shop.</p>
               <button class="btn primary" type="button" data-action="replay-tutorial">${icon('play')} REPLAY TUTORIAL</button>
               <div class="danger-zone">
                 <h4>DANGER ZONE</h4>
@@ -1018,6 +1054,46 @@ export class UI {
       'settings',
     );
     this.applySettings();
+  }
+
+  /** Re-render Settings without losing the scroll position (used while rebinding keys). */
+  private renderSettingsKeepScroll() {
+    const top = this.overlay.querySelector<HTMLElement>('.settings-screen')?.scrollTop ?? 0;
+    this.renderSettings();
+    const next = this.overlay.querySelector<HTMLElement>('.settings-screen');
+    if (next) next.scrollTop = top;
+  }
+
+  /** Keybind capture: the next key press becomes the new key for the selected action. Esc cancels. */
+  private onBindCaptureKey(e: KeyboardEvent) {
+    if (!this.capturingBind) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const code = e.code;
+    if (code === 'Escape') {
+      this.capturingBind = null;
+      this.bindNotice = '';
+      this.game.input.captureMode = false;
+      this.game.audio.play('click');
+      this.renderSettingsKeepScroll();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      this.bindNotice = 'PRESS A KEY ALONE (NO CTRL / ALT / CMD) · ESC CANCELS';
+      this.renderSettingsKeepScroll();
+      return;
+    }
+    if (RESERVED_KEYS.has(code) || ['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'CapsLock', 'ContextMenu'].includes(code)) {
+      this.bindNotice = 'RESERVED KEY · CHOOSE ANOTHER · ESC CANCELS';
+      this.renderSettingsKeepScroll();
+      return;
+    }
+    const action = this.capturingBind;
+    this.capturingBind = null;
+    this.bindNotice = '';
+    this.game.input.captureMode = false;
+    this.game.setKeybind(action, code);
+    this.renderSettingsKeepScroll();
   }
 
   // ─────────────── pause ───────────────
@@ -1040,14 +1116,14 @@ export class UI {
           </div>
           <div class="pause-buttons">
             <button class="btn primary wide" type="button" data-action="resume">${icon('play')} RESUME <kbd>ESC</kbd></button>
-            ${run.mode === 'normal' ? `<button class="btn wide" type="button" data-action="pause-shop">${icon('shop')} SHOP <kbd>B</kbd></button>` : ''}
+            ${run.mode === 'normal' ? `<button class="btn wide" type="button" data-action="pause-shop">${icon('shop')} SHOP <kbd>${escapeHtml(keyLabel(g.input.bind('shop')))}</kbd></button>` : ''}
             <button class="btn wide" type="button" data-action="pause-settings">${icon('settings')} SETTINGS</button>
             <button class="btn wide" type="button" data-action="toggle-compact">${icon('eye')} COMPACT DISPLAY <span class="pc-state ${g.profile.settings.compactHud ? 'on' : ''}">${g.profile.settings.compactHud ? 'ON' : 'OFF'}</span></button>
             <button class="btn wide" type="button" data-action="restart">${icon('reload')} RESTART RUN</button>
             <button class="btn wide danger-ghost" type="button" data-action="to-menu">${icon('close')} MAIN MENU</button>
           </div>
           <div class="pause-foot kb-only">
-            <span><kbd>WASD</kbd> MOVE</span><span><kbd>LMB</kbd> FOCUS FIRE</span><span><kbd>1-4</kbd> SLOTS</span><span><kbd>WHEEL</kbd> CYCLE</span><span><kbd>X</kbd> SWAP GUN</span><span><kbd>R</kbd> RELOAD</span><span><kbd>Q</kbd> MELEE</span><span><kbd>E</kbd> UTILITY</span><span><kbd>V</kbd> TRIGGER</span><span><kbd>F</kbd> ULTIMATE</span><span><kbd>T</kbd> AUTO-FIRE</span>
+            <span><kbd>${escapeHtml(keyLabel(g.input.bind('moveUp')) + keyLabel(g.input.bind('moveLeft')) + keyLabel(g.input.bind('moveDown')) + keyLabel(g.input.bind('moveRight')))}</kbd> MOVE</span><span><kbd>LMB</kbd> FOCUS FIRE</span><span><kbd>${escapeHtml(keyLabel(g.input.bind('slotPrimary')))}-${escapeHtml(keyLabel(g.input.bind('slotUtility')))}</kbd> SLOTS</span><span><kbd>WHEEL</kbd> CYCLE</span><span><kbd>${escapeHtml(keyLabel(g.input.bind('swap')))}</kbd> SWAP GUN</span><span><kbd>${escapeHtml(keyLabel(g.input.bind('reload')))}</kbd> RELOAD</span><span><kbd>${escapeHtml(keyLabel(g.input.bind('melee')))}</kbd> MELEE</span><span><kbd>${escapeHtml(keyLabel(g.input.bind('utility')))}</kbd> UTILITY</span><span><kbd>${escapeHtml(keyLabel(g.input.bind('cycleSlot')))}</kbd> TRIGGER</span><span><kbd>${escapeHtml(keyLabel(g.input.bind('ultimate')))}</kbd> ULTIMATE</span><span><kbd>${escapeHtml(keyLabel(g.input.bind('autoFire')))}</kbd> AUTO-FIRE</span>
           </div>
           <div class="pause-foot touch-only">
             <span><kbd>STICK</kbd> MOVE</span><span><kbd>DRAG</kbd> AIM</span><span><kbd>CARD</kbd> PICK WEAPON</span><span><kbd>SWAP</kbd> SWITCH GUN</span><span><kbd>RELOAD</kbd> MAGAZINE</span><span><kbd>MELEE</kbd> STRIKE</span><span><kbd>UTILITY</kbd> USE</span><span><kbd>ULT</kbd> ULTIMATE</span>
@@ -1073,7 +1149,7 @@ export class UI {
         <span class="up-effect">${escapeHtml(card.effect)}</span>
         <span class="up-change"><small>ACTUAL CHANGE</small><b>${escapeHtml(card.change)}</b></span>
         ${scanner ? `<span class="up-scan"><small>${icon('scanner')} UPGRADE SCANNER</small>${escapeHtml(card.scan)}</span>` : ''}
-        <span class="up-take"><span>TAKE UPGRADE</span><kbd>${i + 1}</kbd></span>
+        <span class="up-take"><span>TAKE UPGRADE</span><kbd>${escapeHtml(keyLabel(this.game.input.bind((['upgrade1', 'upgrade2', 'upgrade3'] as BindAction[])[i] ?? 'upgrade1')))}</kbd></span>
       </button>`;
     }).join('');
     this.setOverlay(
@@ -1084,7 +1160,7 @@ export class UI {
         </div>
         <div class="up-cards">${cardsHtml}</div>
         <div class="up-foot">
-          <button class="btn ghost" type="button" data-action="reroll-upgrade" ${rerollCount <= 0 ? 'disabled' : ''}>${icon('reroll')} REROLL <kbd>R</kbd> <span class="rr-count">${rerollCount} SECOND CHANCE${rerollCount === 1 ? '' : 'S'}</span></button>
+          <button class="btn ghost" type="button" data-action="reroll-upgrade" ${rerollCount <= 0 ? 'disabled' : ''}>${icon('reroll')} REROLL <kbd>${escapeHtml(keyLabel(this.game.input.bind('reroll')))}</kbd> <span class="rr-count">${rerollCount} SECOND CHANCE${rerollCount === 1 ? '' : 'S'}</span></button>
           <div class="up-legend">${(Object.keys(RARITIES) as Rarity[]).map((r) => `<span style="color:${RARITIES[r].color}"><i></i>${RARITIES[r].label}</span>`).join('')}</div>
         </div>
       </div>`,
@@ -1164,10 +1240,10 @@ export class UI {
           <h2>YOU ARE READY</h2>
           <p>You know how to move, pick a weapon slot, fire, reload, use melee and utility, collect powerups and charms, build killstreaks, charge your ultimate, choose upgrades, spend coins, read the danger level, order from the shop and upgrade weapon phases at the Research Scientist.</p>
           <div class="complete-keys kb-only">
-            <div><kbd>WASD</kbd><span>MOVE</span></div><div><kbd>LMB</kbd><span>FOCUS FIRE</span></div><div><kbd>1–4</kbd><span>SLOTS</span></div>
-            <div><kbd>WHEEL</kbd><span>CYCLE SLOTS</span></div><div><kbd>X</kbd><span>SWAP GUNS</span></div><div><kbd>R</kbd><span>RELOAD</span></div>
-            <div><kbd>Q</kbd><span>MELEE</span></div><div><kbd>E</kbd><span>UTILITY</span></div><div><kbd>V</kbd><span>TRIGGER SLOT</span></div>
-            <div><kbd>F</kbd><span>ULTIMATE</span></div><div><kbd>T</kbd><span>AUTO-FIRE</span></div><div><kbd>B</kbd><span>SHOP</span></div>
+            <div><kbd>${escapeHtml(keyLabel(this.game.input.bind('moveUp')) + keyLabel(this.game.input.bind('moveLeft')) + keyLabel(this.game.input.bind('moveDown')) + keyLabel(this.game.input.bind('moveRight')))}</kbd><span>MOVE</span></div><div><kbd>LMB</kbd><span>FOCUS FIRE</span></div><div><kbd>${escapeHtml(keyLabel(this.game.input.bind('slotPrimary')))}–${escapeHtml(keyLabel(this.game.input.bind('slotUtility')))}</kbd><span>SLOTS</span></div>
+            <div><kbd>WHEEL</kbd><span>CYCLE SLOTS</span></div><div><kbd>${escapeHtml(keyLabel(this.game.input.bind('swap')))}</kbd><span>SWAP GUNS</span></div><div><kbd>${escapeHtml(keyLabel(this.game.input.bind('reload')))}</kbd><span>RELOAD</span></div>
+            <div><kbd>${escapeHtml(keyLabel(this.game.input.bind('melee')))}</kbd><span>MELEE</span></div><div><kbd>${escapeHtml(keyLabel(this.game.input.bind('utility')))}</kbd><span>UTILITY</span></div><div><kbd>${escapeHtml(keyLabel(this.game.input.bind('cycleSlot')))}</kbd><span>TRIGGER SLOT</span></div>
+            <div><kbd>${escapeHtml(keyLabel(this.game.input.bind('ultimate')))}</kbd><span>ULTIMATE</span></div><div><kbd>${escapeHtml(keyLabel(this.game.input.bind('autoFire')))}</kbd><span>AUTO-FIRE</span></div><div><kbd>${escapeHtml(keyLabel(this.game.input.bind('shop')))}</kbd><span>SHOP</span></div>
           </div>
           <div class="complete-keys touch-only">
             <div><kbd>STICK</kbd><span>MOVE</span></div><div><kbd>DRAG</kbd><span>AIM</span></div><div><kbd>CARD</kbd><span>PICK WEAPON</span></div>
@@ -1201,6 +1277,7 @@ export class UI {
     const head = `<header class="brief-head"><span class="eyebrow">TRAINING // BRIEFING ${step + 1} / ${total}</span>
         <h2>${titles[kind]}</h2>
         <p>${intros[kind]}</p></header>`;
+    const kb = (a: BindAction) => keyLabel(this.game.input.bind(a));
     let body = '';
     if (kind === 'controls') {
       const rows = touch
@@ -1218,23 +1295,24 @@ export class UI {
             ['UPGRADES', 'Tap one of the three cards to choose it.'],
           ]
         : [
-            ['W A S D / ARROWS', 'Move the survivor.'],
+            [`${kb('moveUp')} ${kb('moveLeft')} ${kb('moveDown')} ${kb('moveRight')} / ARROWS`, 'Move the survivor.'],
             ['LMB', 'Focus fire on the threat nearest the cursor.'],
-            ['1 2 3 4', 'Select primary, sidearm, melee or utility directly.'],
+            [`${kb('slotPrimary')} ${kb('slotSecondary')} ${kb('slotMelee')} ${kb('slotUtility')}`, 'Select primary, sidearm, melee or utility directly.'],
             ['MOUSE WHEEL', 'Cycle equipment slots: primary → sidearm → melee → utility.'],
-            ['X / TAB', 'Swap between primary and sidearm.'],
-            ['R', 'Reload the selected gun, then the other.'],
-            ['Q', 'Quick-use melee at the nearest infected.'],
-            ['E / RMB', 'Quick-use utility at the cursor.'],
-            ['V', 'Cycle main trigger: guns → melee → utility.'],
-            ['F', 'Unleash your ultimate when the bar is full.'],
-            ['T', 'Toggle auto-fire on / off.'],
-            ['B / ESC', 'Open the field shop / pause the run.'],
-            ['1 2 3 / R', 'Pick an upgrade card / reroll it.'],
+            [`${kb('swap')} / TAB`, 'Swap between primary and sidearm.'],
+            [kb('reload'), 'Reload the selected gun, then the other.'],
+            [kb('melee'), 'Quick-use melee at the nearest infected.'],
+            [`${kb('utility')} / RMB`, 'Quick-use utility at the cursor.'],
+            [kb('cycleSlot'), 'Cycle main trigger: guns → melee → utility.'],
+            [kb('ultimate'), 'Unleash your ultimate when the bar is full.'],
+            [kb('autoFire'), 'Toggle auto-fire on / off.'],
+            [`${kb('shop')} / ${kb('pause')}`, 'Open the field shop / pause the run. Esc always works too.'],
+            [`${kb('upgrade1')} ${kb('upgrade2')} ${kb('upgrade3')} / ${kb('reroll')}`, 'Pick an upgrade card / reroll it.'],
           ];
       body = `<div class="brief-controls">${rows.map(([k, v]) => `<div class="brief-row"><kbd>${escapeHtml(k)}</kbd><span>${escapeHtml(v)}</span></div>`).join('')}</div>
         <div class="brief-tips"><b>KILLSTREAK</b><span>Each infected kill adds 1 to your killstreak. Kill again within 6 seconds to keep the chain alive; the glowing line shows the time left. Every 20 chained kills pays a coin bonus. Fast kills add extra ultimate charge and headshots add more. The chain resets after 6 seconds without a kill.</span></div>
-        <div class="brief-tips"><b>ULTIMATE &amp; MORE</b><span>Kills (+0.32), fast chains, charms (+0.55 per charm point), headshots (+0.18), bosses (+10) and revives (+15) charge the ultimate bar. Press F (or tap ULT) when it is full. Buy and equip 8 ultimates in Shop → ULTIMATES. Auto-fire is ON by default (T toggles). Nightmare caps at 99% — break it after 20:00 with 650 kills for MAXIMUM 100%.</span></div>`;
+        <div class="brief-tips"><b>ULTIMATE &amp; MORE</b><span>Kills (+0.32), fast chains, charms (+0.55 per charm point), headshots (+0.18), bosses (+10) and revives (+15) charge the ultimate bar. Press ${escapeHtml(kb('ultimate'))} (or tap ULT) when it is full. Buy and equip 8 ultimates in Shop → ULTIMATES. Auto-fire is ON by default (${escapeHtml(kb('autoFire'))} toggles). Nightmare caps at 99% — break it after 20:00 with 650 kills for MAXIMUM 100%.</span></div>
+        ${touch ? '' : `<div class="brief-tips kb-only"><b>KEYBINDS</b><span>Every desktop key can be changed in SETTINGS → KEYBINDS. Unbound mouse controls stay fixed: LMB focus fire, RMB utility, wheel slot cycle. Enter continues menus and Esc goes back.</span></div>`}`;
     } else if (kind === 'bestiary') {
       const Behavior: Record<string, { behavior: string; ability: string }> = {
         walker: { behavior: 'Shambles straight at the survivor in packs.', ability: 'None. Relentless numbers; dangerous when they surround you.' },
@@ -1283,12 +1361,12 @@ export class UI {
       const concepts: { ic: string; title: string; text: string }[] = [
         { ic: 'coin', title: 'COINS', text: 'Bank currency shared by every run. Every infected drops coins; elites and bosses drop far more. Coins stay in your bank when a run ends.' },
         { ic: 'head', title: 'ZOMBIE HEADS', text: 'Rare research currency. Every infected except Brood Eggs can drop a head; Elites and Hunters have a 40–50% chance and every boss drops at least one plus 3–5 in its supply cache. Doctor Voss trades heads and coins for weapon phases.' },
-        { ic: 'shop', title: 'MAIN SHOP & FIELD SHOP', text: 'The MAIN SHOP opens from the menu and sells permanent unlocks. The FIELD SHOP opens during a run with B or the SHOP button, adds SUPPLY and RELICS tabs, and those two tabs only last for the current run.' },
+        { ic: 'shop', title: 'MAIN SHOP & FIELD SHOP', text: `The MAIN SHOP opens from the menu and sells permanent unlocks. The FIELD SHOP opens during a run with ${kb('shop')} or the SHOP button, adds SUPPLY and RELICS tabs, and those two tabs only last for the current run.` },
         { ic: 'stats', title: 'SHOP TABS', text: 'PRIMARY, SECONDARY, MELEE, UTILITY and ULTIMATES sell gear. GLOBAL sells permanent account upgrades. RESEARCH upgrades weapon phases. TRAINING sells marksman ranks. SUPPLY and RELICS are run-only. Weapon tabs list owned and locked weapons and mark the equipped one EQUIPPED.' },
-        { ic: 'loadout', title: 'WEAPON RARITY', text: 'Weapons go STARTER → UNCOMMON → RARE → EPIC. Rarer weapons cost more and usually hit harder. The shop weapon tabs and the loadout list sort weapons from low to high rarity and show each weapon’s stats on the card.' },
+        { ic: 'loadout', title: 'WEAPON RARITY', text: 'Weapons go STARTER → UNCOMMON → RARE → EPIC. Uncommon weapons are the cheaper beginner tier. Rare and epic weapons cost much more and usually hit harder. The shop weapon tabs and the loadout list sort weapons from low to high rarity and show each weapon’s stats on the card.' },
         { ic: 'lock', title: 'LOCKED WEAPONS', text: 'Most weapons start LOCKED. Raise the weapon named on the card to the listed phase at the Research Scientist, then buy the unlocked weapon with coins. Every locked card shows what it needs and your current phase. Raise one weapon to unlock a whole branch.' },
         { ic: 'loadout', title: 'LOADOUT', text: 'Four slots: primary, sidearm, melee and utility. Equip owned weapons in LOADOUT; a weapon bought in the shop is equipped at once. Survivor avatars are free cosmetic choices; gun charms are cosmetic and bought with coins in LOADOUT.' },
-        { ic: 'lightning', title: 'ULTIMATES', text: 'Eight ultimates. Overdrive is free; unlock the rest in ULTIMATES and equip one. Kills, fast killstreaks, charms, headshots, bosses and revives charge the bar. Press F or tap ULT when it is full.' },
+        { ic: 'lightning', title: 'ULTIMATES', text: `Eight ultimates. Overdrive is free; unlock the rest in ULTIMATES and equip one. Kills, fast killstreaks, charms, headshots, bosses and revives charge the bar. Press ${kb('ultimate')} or tap ULT when it is full.` },
         { ic: 'research', title: 'GLOBAL UPGRADES', text: 'Ten permanent account-wide tracks: damage, health, fire rate, speed, armor, ultimate charge, coins, pickup radius, drop rates and revive discount. They work in every run and never reset.' },
         { ic: 'crosshair', title: 'MARKSMAN TRAINING', text: 'Permanent starting headshot chance in the TRAINING tab: +3% per rank, 10 ranks, capped at 90%. Headshot chance and headshot damage are separate stats.' },
         { ic: 'ammo', title: 'SUPPLY & RELICS (RUN ONLY)', text: 'SUPPLY refills ammo or health, or adds damage, fire rate and headshot chance for this run. RELICS raise the odds of Rare, Epic or Legendary upgrades, add a reroll, raise charm value, or reveal extra upgrade analysis for this run. Both reset when the run ends.' },
@@ -1372,8 +1450,10 @@ export class UI {
     panel.classList.remove('hidden');
     this.$['tut-step'].textContent = `STEP ${info.step + 1} / ${info.total}`;
     this.$['tut-title'].textContent = info.title;
-    this.$['tut-text'].textContent = info.text;
-    this.$['tut-hint'].textContent = this.game.touch?.enabled ? (info.hintTouch ?? info.hint) : info.hint;
+    const moveKeys = (['moveUp', 'moveLeft', 'moveDown', 'moveRight'] as BindAction[]).map((a) => keyLabel(this.game.input.bind(a))).join(' ');
+    const resolve = (s: string) => s.replace(/\{moveKeys\}/g, moveKeys).replace(/\{reload\}/g, keyLabel(this.game.input.bind('reload')));
+    this.$['tut-text'].textContent = resolve(info.text);
+    this.$['tut-hint'].textContent = resolve(this.game.touch?.enabled ? (info.hintTouch ?? info.hint) : info.hint);
     this.$['tut-dots'].innerHTML = Array.from({ length: info.total }, (_, i) => `<i class="${i < info.step ? 'done' : i === info.step ? 'active' : ''}"></i>`).join('');
   }
 
@@ -1426,6 +1506,15 @@ export class UI {
     return true;
   }
 
+  /** Replace {action} tokens in tour text with the current key labels. */
+  private tourSpotText(text: string): string {
+    const actions: Record<string, BindAction> = {
+      ultimate: 'ultimate', shop: 'shop', pause: 'pause', autoFire: 'autoFire', reload: 'reload', swap: 'swap', cycleSlot: 'cycleSlot',
+      melee: 'melee', utility: 'utility', slotPrimary: 'slotPrimary', slotSecondary: 'slotSecondary', slotMelee: 'slotMelee', slotUtility: 'slotUtility',
+    };
+    return text.replace(/\{([a-zA-Z0-9]+)\}/g, (m, k: string) => (actions[k] ? keyLabel(this.game.input.bind(actions[k])) : m));
+  }
+
   private renderTourSpot() {
     const spot = this.tourSpots[this.tourIndex];
     const callout = this.tourCalloutEl;
@@ -1437,7 +1526,7 @@ export class UI {
         <button class="tt-skip" type="button">SKIP TUTORIAL</button>
       </div>
       <div class="tt-bounce"><span class="tt-bounce-ic">${icon('arrow')}</span><b>${escapeHtml(spot.title)}</b></div>
-      <p class="tt-text">${escapeHtml(this.game.touch?.enabled && spot.textTouch ? spot.textTouch : spot.text)}</p>
+      <p class="tt-text">${escapeHtml(this.tourSpotText(this.game.touch?.enabled && spot.textTouch ? spot.textTouch : spot.text))}</p>
       <div class="tt-foot">
         <span class="tt-hint">READ THE TIP…</span>
         <button class="tt-next" type="button" disabled>${icon('check')} CONTINUE <kbd>ENTER</kbd></button>
@@ -1681,6 +1770,11 @@ export class UI {
     const action = btn.dataset.action;
     const g = this.game;
     g.audio.unlock();
+    if (action !== 'rebind' && this.capturingBind) {
+      this.capturingBind = null;
+      this.bindNotice = '';
+      g.input.captureMode = false;
+    }
     switch (action) {
       case 'title-start': g.confirmTitle(); break;
       case 'title-settings': g.openSettings('title'); break;
@@ -1749,6 +1843,23 @@ export class UI {
       }
       case 'close-shop':
         g.closeShop();
+        break;
+      case 'rebind': {
+        const bind = btn.dataset.bind as BindAction | undefined;
+        if (bind && bind in g.input.binds) {
+          this.capturingBind = bind;
+          this.bindNotice = '';
+          g.input.captureMode = true;
+          this.renderSettingsKeepScroll();
+        }
+        break;
+      }
+      case 'reset-keybinds':
+        this.capturingBind = null;
+        this.bindNotice = '';
+        g.input.captureMode = false;
+        g.resetKeybinds();
+        this.renderSettingsKeepScroll();
         break;
       case 'resume': g.resumeGame(); break;
       case 'pause-shop': g.openShopInRun(); break;
@@ -1866,6 +1977,11 @@ export class UI {
       this.$['hud-adrenaline'].classList.toggle('hidden', !show);
       this.setText('hud-adrenaline', run.stats.adrenalineMove > 0 ? `ADRENALINE +${Math.round(run.stats.adrenalineMove * 100)}%` : 'LOW HEALTH');
     }
+    // Passive regeneration pill: shown while out of combat and not at full health.
+    const regenOn = p.alive && run.health > 0 && run.health < run.maxHealth - 0.5 && run.regenDelay <= 0;
+    this.$['hud-regen']?.classList.toggle('hidden', !regenOn);
+    if (regenOn) this.setText('hud-regen', `REGEN +${(REGEN_RATE * 100 * run.stats.healingMult).toFixed(1)}%/s`);
+    fill?.classList.toggle('regen', regenOn);
 
     // Weather
     const wIconKey = WEATHER_ICON[game.weather.target] ?? 'weatherClear';
@@ -1978,7 +2094,7 @@ export class UI {
       this.setText('ult-pct', `${Math.floor(run.ultCharge)} / ${ultDef.cost}`);
       this.setText('ult-name', ultDef.name.toUpperCase());
       const boarding = run.gunshipTimer > 0 && (run.ultActiveMax - run.gunshipTimer) < 0.9;
-      this.setText('ult-state', run.ultActive > 0 ? (boarding ? 'BOARDING HELI' : `ACTIVE · ${Math.ceil(run.ultActive)}s`) : ready ? (this.game.touch?.enabled ? 'READY · TAP ULT' : 'READY · PRESS F') : run.mode === 'tutorial' ? 'TRAINING' : 'CHARGING');
+      this.setText('ult-state', run.ultActive > 0 ? (boarding ? 'BOARDING HELI' : `ACTIVE · ${Math.ceil(run.ultActive)}s`) : ready ? (this.game.touch?.enabled ? 'READY · TAP ULT' : `READY · PRESS ${keyLabel(this.game.input.bind('ultimate'))}`) : run.mode === 'tutorial' ? 'TRAINING' : 'CHARGING');
     }
 
     // Charm bar
@@ -1997,6 +2113,7 @@ export class UI {
       run.primary.weaponId, run.primary.mag, run.primary.reserve, run.primary.reloading ? 1 : 0,
       run.secondary.weaponId, run.secondary.mag, run.secondary.reserve, run.secondary.reloading ? 1 : 0,
       run.melee.weaponId, run.utility.weaponId, run.utility.charges, cur, run.activeSlot,
+      game.input.bind('slotPrimary'), game.input.bind('slotSecondary'), game.input.bind('slotMelee'), game.input.bind('slotUtility'),
     ].join('|');
     if (this.cache['chips'] !== chipKey) {
       this.cache['chips'] = chipKey;
@@ -2020,13 +2137,13 @@ export class UI {
         </button>`;
       };
       this.$['slot-chips'].innerHTML =
-        chip('primary', 'PRIMARY', '1', run.activeSlot === 'gun' && cur === 'primary') +
-        chip('secondary', 'SIDEARM', '2', run.activeSlot === 'gun' && cur === 'secondary') +
-        chip('melee', 'MELEE', '3', run.activeSlot === 'melee') +
-        chip('utility', 'UTILITY', '4', run.activeSlot === 'utility');
+        chip('primary', 'PRIMARY', keyLabel(game.input.bind('slotPrimary')), run.activeSlot === 'gun' && cur === 'primary') +
+        chip('secondary', 'SIDEARM', keyLabel(game.input.bind('slotSecondary')), run.activeSlot === 'gun' && cur === 'secondary') +
+        chip('melee', 'MELEE', keyLabel(game.input.bind('slotMelee')), run.activeSlot === 'melee') +
+        chip('utility', 'UTILITY', keyLabel(game.input.bind('slotUtility')), run.activeSlot === 'utility');
     }
     // Weapon dock mode label: gun auto/manual fire or melee/utility active slot.
-    const modeLabel = run.activeSlot === 'melee' ? 'MELEE ACTIVE · 3' : run.activeSlot === 'utility' ? 'UTILITY ACTIVE · 4' : game.profile.settings.autoFire ? 'AUTO-FIRE · T' : 'MANUAL FIRE · HOLD LMB';
+    const modeLabel = run.activeSlot === 'melee' ? `MELEE ACTIVE · ${keyLabel(game.input.bind('slotMelee'))}` : run.activeSlot === 'utility' ? `UTILITY ACTIVE · ${keyLabel(game.input.bind('slotUtility'))}` : game.profile.settings.autoFire ? `AUTO-FIRE · ${keyLabel(game.input.bind('autoFire'))}` : 'MANUAL FIRE · HOLD LMB';
     this.setText('wc-mode', modeLabel);
     this.$['wc-mode']?.classList.toggle('manual', run.activeSlot === 'gun' && !game.profile.settings.autoFire);
     this.$['wc-mode']?.classList.toggle('slot-alt', run.activeSlot !== 'gun');
@@ -2065,6 +2182,7 @@ export class UI {
       rl.classList.toggle('reloading', slot.reloading);
       rl.classList.toggle('empty', !slot.reloading && slot.mag === 0);
       const touch = !!this.game.touch?.enabled;
+      const reloadKey = keyLabel(game.input.bind('reload'));
       if (slot.reloading) {
         const prog = 1 - clamp(slot.reloadTimer / Math.max(0.01, slot.reloadDuration), 0, 1);
         rfill.style.width = `${prog * 100}%`;
@@ -2072,9 +2190,9 @@ export class UI {
       } else {
         rfill.style.width = `${slot.mag === 0 ? 0 : 100}%`;
         if (slot.mag === 0 && slot.reserve === 0) this.setText('wc-reload-text', 'OUT OF AMMO — RELOAD OR SWITCH GEAR');
-        else if (slot.mag === 0) this.setText('wc-reload-text', touch ? 'EMPTY — TAP RELOAD' : 'EMPTY — PRESS R TO RELOAD');
-        else if (slot.mag < slot.maxMag) this.setText('wc-reload-text', touch ? `TAP RELOAD  ·  ${slot.mag} / ${slot.maxMag}` : `R — RELOAD  ·  ${slot.mag} / ${slot.maxMag}`);
-        else this.setText('wc-reload-text', touch ? 'MAGAZINE FULL  ·  TAP RELOAD' : 'MAGAZINE FULL  ·  R — RELOAD');
+        else if (slot.mag === 0) this.setText('wc-reload-text', touch ? 'EMPTY — TAP RELOAD' : `EMPTY — PRESS ${reloadKey} TO RELOAD`);
+        else if (slot.mag < slot.maxMag) this.setText('wc-reload-text', touch ? `TAP RELOAD  ·  ${slot.mag} / ${slot.maxMag}` : `${reloadKey} — RELOAD  ·  ${slot.mag} / ${slot.maxMag}`);
+        else this.setText('wc-reload-text', touch ? 'MAGAZINE FULL  ·  TAP RELOAD' : `MAGAZINE FULL  ·  ${reloadKey} — RELOAD`);
       }
     }
 

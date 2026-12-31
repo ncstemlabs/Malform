@@ -2,6 +2,8 @@ import { angleDiff, clamp, dist, rand, segmentCircleHit, TAU } from '../core/uti
 import { pointBlocked } from '../core/collision';
 import { WEAPONS } from '../data/weapons';
 import type { GunRuntime } from '../data/weapons';
+import { OVERDRIVE } from '../data/ultimates';
+import { REGEN_DELAY } from './run';
 import type { SlotKey } from '../core/types';
 import type { Enemy, PlayerProjectile, EnemyProjectile, ThrownUtility } from './entities';
 import type { Game } from './Game';
@@ -41,6 +43,13 @@ export interface ExplodeOpts {
 }
 
 let floatCount = 0;
+
+/** Fog shortens how far the survivor can target and shoot (up to 20%). */
+const fogRangeMult = (game: Game) => 1 - 0.2 * clamp(game.weather.params.fog, 0, 1);
+/** Storm wind widens the survivor's weapon spread (up to 35%). */
+const stormSpreadMult = (game: Game) => 1 + 0.35 * clamp(game.weather.params.storm, 0, 1);
+/** Overdrive adds a temporary fire-rate boost on top of every other fire-rate bonus. */
+const overdriveFireRate = (game: Game, rt: GunRuntime) => rt.fireRate * (game.run!.overdriveTimer > 0 ? OVERDRIVE.fireRateMult : 1);
 
 // ─────────────────────── targeting & weapon firing ───────────────────────
 
@@ -84,7 +93,7 @@ export const findCursorTarget = (game: Game, gun: GunRuntime, focus: boolean): E
     const dx = e.x - p.x;
     const dy = e.y - p.y;
     const d = Math.hypot(dx, dy) - e.radius * 0.45;
-    if (d > gun.range + e.radius * 0.55) continue;
+    if (d > gun.range * fogRangeMult(game) + e.radius * 0.55) continue;
     // Never aim through solid cover. Only targets with a direct line of fire can be auto-targeted.
     if (!hasDirectLineOfFire(game, p.x, p.y, e)) continue;
     // Nearby threats always win. The cursor only nudges the choice between similar distances.
@@ -107,12 +116,13 @@ export const findCursorTarget = (game: Game, gun: GunRuntime, focus: boolean): E
 
 export const findNearestTarget = (game: Game, range: number): Enemy | null => {
   const p = game.player;
+  const maxRange = range * fogRangeMult(game);
   let best: Enemy | null = null;
   let bestD = Infinity;
   for (const e of game.enemies) {
     if (e.dead || e.boss?.invulnerable) continue;
     const d = dist(p.x, p.y, e.x, e.y) - e.radius * 0.45;
-    if (d > range + e.radius * 0.55) continue;
+    if (d > maxRange + e.radius * 0.55) continue;
     if (!hasDirectLineOfFire(game, p.x, p.y, e)) continue;
     const score = d * (e.kind === 'egg' ? 1.35 : e.spawnGrace > 0.3 ? 1.06 : 1);
     if (score < bestD) { bestD = score; best = e; }
@@ -126,7 +136,7 @@ const startReload = (game: Game, key: 'primary' | 'secondary', silent = false): 
   const rt = run.guns![key];
   if (slot.reloading || slot.mag >= slot.maxMag || slot.reserve <= 0) return false;
   slot.reloading = true;
-  slot.reloadDuration = Math.max(0.25, rt.reloadTime);
+  slot.reloadDuration = Math.max(0.25, rt.reloadTime * (run.overdriveTimer > 0 ? OVERDRIVE.reloadMult : 1));
   slot.reloadTimer = slot.reloadDuration;
   slot.burstLeft = 0;
   if (!silent) game.audio.reload(rt.sound, 'start');
@@ -166,7 +176,7 @@ const createProjectile = (
   } = {},
 ): PlayerProjectile => {
   const stats = game.run!.stats;
-  const life = ((rt.range / Math.max(100, speed)) * 1.12 + 0.06) * (opts.lifeMul ?? 1);
+  const life = (((rt.range * fogRangeMult(game)) / Math.max(100, speed)) * 1.12 + 0.06) * (opts.lifeMul ?? 1);
   const kind = opts.fromDrone ? 'drone' : opts.isRing ? 'ring' : rt.projectileKind;
   const radius = opts.radiusOverride ?? (kind === 'heavy' ? 5 : kind === 'bolt' ? 3.6 : kind === 'shock' ? 4.6 : kind === 'drone' ? 3.6 : 3.2);
   return {
@@ -189,7 +199,7 @@ const fireOneShot = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, t
   const overdrive = run.overdriveTimer > 0;
   const free = overdrive || Math.random() < stats.ammoFreeChance;
   if (!free) slot.mag -= ammoCost;
-  const shotDamage = rt.damage * (overdrive ? 1.25 : 1);
+  const shotDamage = rt.damage * (overdrive ? OVERDRIVE.damageMult : 1);
   run.shotsFired++;
   slot.recoil = 1;
   slot.muzzleFlash = 1;
@@ -206,7 +216,7 @@ const fireOneShot = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, t
 
   const totalProjectiles = rt.projectiles;
   const shotgunLike = (rt.def.projectiles ?? 1) > 1;
-  const spreadRad = (rt.spread * Math.PI) / 180;
+  const spreadRad = (rt.spread * stormSpreadMult(game) * Math.PI) / 180;
   for (let i = 0; i < totalProjectiles; i++) {
     let a: number;
     if (totalProjectiles === 1) {
@@ -276,16 +286,16 @@ const handleGun = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, tar
         let tgt: Enemy | null = null;
         if (slot.burstTargetId != null) {
           const found = game.enemies.find((e) => e.id === slot.burstTargetId && !e.dead && !e.boss?.invulnerable);
-          if (found && dist(found.x, found.y, game.player.x, game.player.y) < rt.range + 60 && hasDirectLineOfFire(game, game.player.x, game.player.y, found)) tgt = found;
+          if (found && dist(found.x, found.y, game.player.x, game.player.y) < rt.range * fogRangeMult(game) + 60 && hasDirectLineOfFire(game, game.player.x, game.player.y, found)) tgt = found;
         }
         if (!tgt) tgt = key === 'primary' ? findCursorTarget(game, rt, false) : findNearestTarget(game, rt.range);
-        if (!tgt) { slot.burstLeft = 0; slot.cooldown = 1 / Math.max(0.05, rt.fireRate); return; }
+        if (!tgt) { slot.burstLeft = 0; slot.cooldown = 1 / Math.max(0.05, overdriveFireRate(game, rt)); return; }
         const a = Math.atan2(tgt.y - game.player.y, tgt.x - game.player.x);
         fireOneShot(game, key, rt, tgt, a);
         slot.burstLeft--;
         slot.burstTimer = rt.burstDelay;
         if (slot.burstLeft === 0) {
-          slot.cooldown = 1 / Math.max(0.05, rt.fireRate);
+          slot.cooldown = 1 / Math.max(0.05, overdriveFireRate(game, rt));
           if (slot.mag <= 0 && slot.reserve > 0) startReload(game, key);
         }
       }
@@ -305,9 +315,9 @@ const handleGun = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, tar
     slot.burstLeft = rt.burst - 1;
     slot.burstTimer = rt.burstDelay;
     slot.burstTargetId = target.id;
-    if (slot.burstLeft === 0) slot.cooldown = 1 / Math.max(0.05, rt.fireRate);
+    if (slot.burstLeft === 0) slot.cooldown = 1 / Math.max(0.05, overdriveFireRate(game, rt));
   } else {
-    slot.cooldown = 1 / Math.max(0.05, rt.fireRate);
+    slot.cooldown = 1 / Math.max(0.05, overdriveFireRate(game, rt));
   }
 };
 
@@ -342,15 +352,15 @@ export const updateWeapons = (game: Game, dt: number) => {
   // utility cooldown
   run.utility.cooldown = Math.max(0, run.utility.cooldown - dt);
 
-  // Active slot: V cycles main trigger between guns, melee and utility.
-  if (input.consume('KeyV')) {
+  // Active slot: cycle main trigger between guns, melee and utility.
+  if (input.consumeBind('cycleSlot')) {
     const next = run.cycleActiveSlot();
     game.audio.play('click');
     game.addFloat(p.x, p.y - 52, next === 'gun' ? 'ACTIVE SLOT · GUNS' : next === 'melee' ? 'ACTIVE SLOT · MELEE' : 'ACTIVE SLOT · UTILITY', next === 'gun' ? '#8fe6ff' : next === 'melee' ? '#ffd0a0' : '#ffcf8a', 13);
   }
 
-  // Manual reload: R reloads the selected gun first, then queues the other one automatically.
-  if (input.consume('KeyR')) {
+  // Manual reload: reload the selected gun first, then queue the other one automatically.
+  if (input.consumeBind('reload')) {
     const cur = run.currentGun;
     const other = cur === 'primary' ? 'secondary' : 'primary';
     const otherNeeds = !run[other].reloading && run[other].mag < run[other].maxMag && run[other].reserve > 0;
@@ -361,20 +371,20 @@ export const updateWeapons = (game: Game, dt: number) => {
       startReload(game, other);
     }
   }
-  // Melee: Q or middle mouse
-  if (input.consume('KeyQ')) useMelee(game);
-  // Utility: E or right click
-  if (input.consume('KeyE') || input.rightClicked) useUtility(game);
+  // Melee: bound key
+  if (input.consumeBind('melee')) useMelee(game);
+  // Utility: bound key or right click
+  if (input.consumeBind('utility') || input.rightClicked) useUtility(game);
 
-  // Weapon select: X / Tab swaps guns; 1–4 pick primary, sidearm, melee and utility; the mouse wheel cycles all four.
-  if (input.consume('KeyX') || input.consume('Tab')) {
+  // Weapon select: swap guns (bound key or Tab); bound slot keys pick primary, sidearm, melee and utility; the mouse wheel cycles all four.
+  if (input.consumeBind('swap') || input.consume('Tab')) {
     const target = run.activeSlot !== 'gun' ? run.currentGun : run.currentGun === 'primary' ? 'secondary' : 'primary';
     selectSlot(game, target);
   }
-  if (input.consume('Digit1') || input.consume('Numpad1')) selectSlot(game, 'primary');
-  if (input.consume('Digit2') || input.consume('Numpad2')) selectSlot(game, 'secondary');
-  if (input.consume('Digit3') || input.consume('Numpad3')) selectSlot(game, 'melee');
-  if (input.consume('Digit4') || input.consume('Numpad4')) selectSlot(game, 'utility');
+  if (input.consumeBind('slotPrimary')) selectSlot(game, 'primary');
+  if (input.consumeBind('slotSecondary')) selectSlot(game, 'secondary');
+  if (input.consumeBind('slotMelee')) selectSlot(game, 'melee');
+  if (input.consumeBind('slotUtility')) selectSlot(game, 'utility');
   const wheel = input.consumeWheel();
   if (wheel !== 0) selectSlot(game, run.cycleEquipSlot(wheel));
 
@@ -690,6 +700,7 @@ export const damagePlayer = (game: Game, amount: number, sx: number, sy: number,
   // Phoenix Protocol: refuse a lethal hit
   if (dmg >= run.health && stats.phoenix && run.phoenixCooldown <= 0) {
     run.phoenixCooldown = 60;
+    run.regenDelay = REGEN_DELAY;
     run.health = Math.max(run.health, Math.round(run.maxHealth * 0.3));
     p.invuln = 1.2;
     p.hurtFlash = 1;
@@ -704,6 +715,8 @@ export const damagePlayer = (game: Game, amount: number, sx: number, sy: number,
 
   run.health -= dmg;
   run.damageTaken += dmg;
+  // Any hit stops passive regeneration for a few seconds.
+  run.regenDelay = REGEN_DELAY;
   p.hurtFlash = 1;
   p.invuln = 0.38;
   game.hurtVignette = Math.min(1, game.hurtVignette + 0.55 + Math.min(0.35, dmg / 60));

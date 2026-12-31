@@ -275,6 +275,12 @@ for (const w of WEAPON_LIST) {
   if (w.price > 0) w.price = inflateCoins(Math.round((w.price * PRICE_INFLATION) / 100) * 100);
 }
 
+// 1.3.3: beginner-tier weapons cost 25% less. Rare and epic weapons keep the 1.3.2 prices.
+const BEGINNER_PRICE_MULT = 0.75;
+for (const w of WEAPON_LIST) {
+  if (w.price > 0 && (w.rarity === 'uncommon' || w.rarity === 'common')) w.price = Math.round((w.price * BEGINNER_PRICE_MULT) / 100) * 100;
+}
+
 export const WEAPONS: Record<string, WeaponDef> = Object.fromEntries(WEAPON_LIST.map((w) => [w.id, w]));
 export const STARTER_WEAPONS = ['starter_pistol', 'backup_handgun', 'knife', 'grenade'];
 export const SLOT_LABELS: Record<SlotKey, string> = { primary: 'PRIMARY', secondary: 'SECONDARY', melee: 'MELEE', utility: 'UTILITY' };

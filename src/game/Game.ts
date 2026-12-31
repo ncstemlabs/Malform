@@ -1,6 +1,8 @@
 import { clamp, dist, formatTime, pickWeighted, rand, randInt, TAU } from '../core/utils';
 import { baseHeadshotChance, clearProfile, createDefaultProfile, hasStoredProfile, loadProfile, saveProfile, trainingCost, weaponPhase } from '../core/storage';
 import type { GraphicsQuality, Profile } from '../core/storage';
+import { RESERVED_KEYS, contextOf, keyLabel, sanitizeKeybinds } from '../core/keybinds';
+import type { BindAction } from '../core/keybinds';
 import type { BossId, EnemyKind, GameState, SlotKey, WeatherKind } from '../core/types';
 import { WEAPONS, SLOT_LABELS, buildGunRuntime, buildMeleeRuntime, buildUtilityRuntime, createBaseStats, normalizePhase, phaseUpgradeCost, phaseBonusText, weaponsUnlockedAtPhase } from '../data/weapons';
 import { COIN_INFLATION } from '../data/economy';
@@ -158,6 +160,7 @@ export class Game {
 
   constructor(profile?: Profile) {
     this.profile = profile ?? loadProfile();
+    this.input.setBinds(this.profile.settings.keybinds);
     this.world = buildWorld();
     this.bgCanvas = createWorldCanvas(this.world);
     this.weather = new WeatherSystem('clear');
@@ -262,7 +265,7 @@ export class Game {
   spawnExplosionFx(x: number, y: number, radius: number, color: string, color2: string, duration: number) { spawnExplosionFx(this, x, y, radius, color, color2, duration); }
   spawnShockwave(x: number, y: number, startR: number, endR: number, duration: number, color: string, width: number) { spawnShockwave(this, x, y, startR, endR, duration, color, width); }
   addArc(x1: number, y1: number, x2: number, y2: number, color: string, width: number, life: number, jitter = 12) { addArc(this, x1, y1, x2, y2, color, width, life, jitter); }
-  addTelegraph(kind: 'circle' | 'line', x: number, y: number, radius: number, duration: number, damage: number, color: string, source: 'boss' | 'brute', opts: { x2?: number; y2?: number; width?: number } = {}) {
+  addTelegraph(kind: 'circle' | 'line', x: number, y: number, radius: number, duration: number, damage: number, color: string, source: 'boss' | 'brute' | 'lightning', opts: { x2?: number; y2?: number; width?: number } = {}) {
     return addTelegraph(this, kind, x, y, radius, duration, damage, color, source, opts);
   }
   addSlashFx(x: number, y: number, angle: number, arc: number, reach: number, color: string, weaponId: string) { addSlashFx(this, x, y, angle, arc, reach, color, weaponId); }
@@ -647,6 +650,35 @@ export class Game {
     this.ui.applySettings();
   }
 
+  /** Settings → Keybinds: bind an action to a key code. If another action already uses that key, the two swap keys. */
+  setKeybind(action: BindAction, code: string) {
+    if (!/^[A-Za-z0-9]{2,24}$/.test(code) || RESERVED_KEYS.has(code) || !(action in this.input.binds)) return;
+    if (this.input.bind(action) === code) return;
+    const ctx = contextOf(action);
+    const binds = { ...this.input.binds };
+    const prev = binds[action];
+    // Swap only inside the same key context. Upgrade-screen keys and gameplay keys may share a key
+    // because those states never overlap, so rebinding one never disturbs the other.
+    for (const key of Object.keys(binds) as BindAction[]) {
+      if (key !== action && binds[key] === code && contextOf(key) === ctx) binds[key] = prev;
+    }
+    binds[action] = code;
+    const clean = sanitizeKeybinds(binds);
+    this.profile.settings.keybinds = clean;
+    this.input.setBinds(clean);
+    this.ui?.syncKeybindHints();
+    this.audio.play('click');
+    this.saveNow();
+  }
+
+  resetKeybinds() {
+    this.profile.settings.keybinds = sanitizeKeybinds(null);
+    this.input.setBinds(this.profile.settings.keybinds);
+    this.ui?.syncKeybindHints();
+    this.audio.play('click');
+    this.saveNow();
+  }
+
   equipCharm(id: string) {
     if (!CHARMS[id] || !this.profile.unlockedCharms.includes(id)) return;
     if (this.profile.equippedCharm === id) return;
@@ -796,7 +828,7 @@ export class Game {
         run.ultCharge = Math.min(run.ultCharge, u.cost);
       }
       this.audio.play(alreadyOwned ? 'click' : 'upgrade_pick');
-      this.ui.toast(alreadyOwned ? `${u.name} equipped as your ultimate.` : `Unlocked and equipped ultimate: ${u.name}. Press F when the bar is full.`, 'good', 'lightning');
+      this.ui.toast(alreadyOwned ? `${u.name} equipped as your ultimate.` : `Unlocked and equipped ultimate: ${u.name}. Press ${keyLabel(this.input.bind('ultimate'))} when the bar is full.`, 'good', 'lightning');
     } else if (item.globalId) {
       const gd = GLOBAL_BY_ID[item.globalId];
       const rank = gd ? Math.max(0, Math.floor(this.profile.globalUpgrades[gd.id] ?? 0)) : 0;
@@ -1376,11 +1408,19 @@ export class Game {
     if (this.state === 'playing' || this.state === 'paused') this.audio.play('weather_alert');
   }
 
-  /** Thunderstorm strikes: lightning hits up to two infected near the survivor. */
+  /** Thunderstorm strikes: lightning hits up to two infected near the survivor and can also target the survivor. */
   private strikeLightning() {
     const run = this.run;
     const p = this.player;
     if (!run || run.mode !== 'normal') return;
+    // Storm can target the survivor: a pale warning circle shows for 0.85s so there is time to step out.
+    const storm = clamp(this.weather.params.storm, 0, 1);
+    if (Math.random() < 0.32 * storm) {
+      const dmg = Math.round(26 + Math.min(24, run.elapsed * 0.05));
+      this.addTelegraph('circle', p.x, p.y, 82, 0.85, dmg, '#bfe4ff', 'lightning');
+      this.addFloat(p.x, p.y - 58, 'LIGHTNING INBOUND', '#cfeaff', 14, true);
+      this.audio.play('click', 0.7);
+    }
     const near = this.enemies
       .filter((e) => !e.dead && !e.boss?.invulnerable && dist(p.x, p.y, e.x, e.y) < 660)
       .sort((a, b) => dist(p.x, p.y, a.x, a.y) - dist(p.x, p.y, b.x, b.y))
@@ -1703,27 +1743,27 @@ export class Game {
         if (inp.consume('Enter') || inp.consume('NumpadEnter') || inp.consume('Space')) this.confirmTitle();
         break;
       case 'playing':
-        if (inp.consume('Escape') || inp.consume('KeyP')) this.pauseGame();
-        else if (inp.consume('KeyB')) this.openShopInRun();
-        else if (inp.consume('KeyF') || inp.consume('Numpad0')) this.useUltimate();
+        if (inp.consumeBind('pause') || inp.consume('Escape')) this.pauseGame();
+        else if (inp.consumeBind('shop')) this.openShopInRun();
+        else if (inp.consumeBind('ultimate')) this.useUltimate();
         else if ((inp.consume('Enter') || inp.consume('NumpadEnter')) && tutorialStepId(this) === 'tour' && this.ui.tourContinueReady()) this.continueTutorialTour();
-        else if (inp.consume('KeyT')) {
+        else if (inp.consumeBind('autoFire')) {
           this.setSetting('autoFire', !this.profile.settings.autoFire);
-          this.ui.toast(this.profile.settings.autoFire ? 'AUTO-FIRE ON' : 'AUTO-FIRE OFF — hold LMB / touch aim to fire', 'info', 'fire');
+          this.ui.toast(this.profile.settings.autoFire ? 'AUTO-FIRE ON' : `AUTO-FIRE OFF — hold LMB / touch aim to fire, or press ${keyLabel(inp.bind('autoFire'))} again`, 'info', 'fire');
         }
         break;
       case 'paused':
-        if (inp.consume('Escape') || inp.consume('KeyP')) this.resumeGame();
-        else if (inp.consume('KeyB')) this.openShopInRun();
+        if (inp.consumeBind('pause') || inp.consume('Escape')) this.resumeGame();
+        else if (inp.consumeBind('shop')) this.openShopInRun();
         break;
       case 'upgrade':
-        if (inp.consume('Digit1') || inp.consume('Numpad1')) this.selectUpgrade(0);
-        else if (inp.consume('Digit2') || inp.consume('Numpad2')) this.selectUpgrade(1);
-        else if (inp.consume('Digit3') || inp.consume('Numpad3')) this.selectUpgrade(2);
-        else if (inp.consume('KeyR')) this.rerollUpgrade();
+        if (inp.consumeBind('upgrade1')) this.selectUpgrade(0);
+        else if (inp.consumeBind('upgrade2')) this.selectUpgrade(1);
+        else if (inp.consumeBind('upgrade3')) this.selectUpgrade(2);
+        else if (inp.consumeBind('reroll')) this.rerollUpgrade();
         break;
       case 'shop':
-        if (inp.consume('Escape') || inp.consume('KeyB')) this.closeShop();
+        if (inp.consume('Escape') || inp.consumeBind('shop')) this.closeShop();
         break;
       case 'settings':
         if (inp.consume('Escape')) this.closeSettings();

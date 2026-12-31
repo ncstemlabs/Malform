@@ -4,6 +4,7 @@ import { CHARMS } from '../data/charms';
 import { avatarOf } from '../data/avatars';
 import type { CharmDef } from '../data/charms';
 import type { Game } from './Game';
+import { REGEN_RATE } from './run';
 
 export interface PlayerState {
   x: number;
@@ -45,10 +46,10 @@ export const updatePlayer = (game: Game, dt: number) => {
   // Touch stick is analog; keyboard input is added on top and both are normalized.
   let ix = input.moveX;
   let iy = input.moveY;
-  if (input.isDown('KeyA', 'ArrowLeft')) ix -= 1;
-  if (input.isDown('KeyD', 'ArrowRight')) ix += 1;
-  if (input.isDown('KeyW', 'ArrowUp')) iy -= 1;
-  if (input.isDown('KeyS', 'ArrowDown')) iy += 1;
+  if (input.isBindDown('moveLeft') || input.isDown('ArrowLeft')) ix -= 1;
+  if (input.isBindDown('moveRight') || input.isDown('ArrowRight')) ix += 1;
+  if (input.isBindDown('moveUp') || input.isDown('ArrowUp')) iy -= 1;
+  if (input.isBindDown('moveDown') || input.isDown('ArrowDown')) iy += 1;
   let len = Math.hypot(ix, iy);
   if (len < 0.14) {
     ix = 0;
@@ -63,8 +64,16 @@ export const updatePlayer = (game: Game, dt: number) => {
   p.moving = moving;
 
   const s = run.stats;
+  // Passive regeneration: 5 seconds after the last hit, heal 2% of max health per second (Field Medic boosts it).
+  if (run.regenDelay > 0) run.regenDelay = Math.max(0, run.regenDelay - dt);
+  else if (run.health > 0 && run.health < run.maxHealth) {
+    run.health = Math.min(run.maxHealth, run.health + run.maxHealth * REGEN_RATE * s.healingMult * dt);
+  }
   const lowHealth = run.health / run.maxHealth < 0.35;
+  // Rain: slick streets give 8% more top speed but much less grip, so starts and stops slide.
+  const rain = clamp((game.weather.params.rain - 0.45) / (0.72 - 0.45), 0, 1);
   let speed = 250 * s.moveSpeedMult;
+  if (rain > 0) speed *= 1 + 0.08 * rain;
   if (lowHealth && s.adrenalineMove > 0) speed *= 1 + s.adrenalineMove;
   // Minigun slows you while its barrels are spinning
   if (run.currentGun === 'primary' && run.primary.spinUp > 0.35) speed *= run.guns!.primary.movePenalty;
@@ -72,7 +81,7 @@ export const updatePlayer = (game: Game, dt: number) => {
 
   const targetVx = ix * speed;
   const targetVy = iy * speed;
-  const accel = len > 0 ? 14 : 16;
+  const accel = (len > 0 ? 14 : 16) * (1 - 0.45 * rain);
   const blend = 1 - Math.exp(-accel * dt);
   p.vx += (targetVx - p.vx) * blend;
   p.vy += (targetVy - p.vy) * blend;

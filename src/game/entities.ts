@@ -206,7 +206,7 @@ export interface Telegraph {
   duration: number;
   color: string;
   damage: number; // 0 = visual only
-  source: 'boss' | 'brute';
+  source: 'boss' | 'brute' | 'lightning';
   resolved: boolean;
   followX?: number;
   followY?: number;

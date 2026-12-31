@@ -18,11 +18,14 @@ export interface UltimateDef {
   tags: string[];
 }
 
+/** Overdrive tuning shared by the shop card and the gun code. 1.3.3: longer, harder hitting, faster firing and faster reloads. */
+export const OVERDRIVE = { duration: 10, fireRateMult: 1.8, damageMult: 1.3, reloadMult: 0.5 } as const;
+
 export const ULTIMATE_LIST: UltimateDef[] = [
   {
     id: 'overdrive', name: 'Overdrive', codename: 'KILLSWITCH // MK-I', cost: 80, price: 0, icon: 'lightning', color: '#ffd15a',
-    tagline: 'Short burst of endless ammo and brutal fire rate.', description: 'For 8 seconds every shot is free, fire rate rises by 70% and damage rises by 25%. Starter ultimate, owned from the first run.',
-    duration: 8, tags: ['STARTER ULTIMATE', 'FREE AMMO', '8 SECONDS'],
+    tagline: 'Short burst of endless ammo, brutal fire rate and fast reloads.', description: 'For 10 seconds every shot is free, fire rate rises by 80%, damage rises by 30% and reloads take half the time. Starter ultimate, owned from the first run.',
+    duration: OVERDRIVE.duration, tags: ['STARTER ULTIMATE', 'FREE AMMO', '10 SECONDS'],
   },
   {
     id: 'gunship', name: 'Helicopter Gunship', codename: 'VULTURE-01', cost: 170, price: 260000, icon: 'drone', color: '#8ef0ff',

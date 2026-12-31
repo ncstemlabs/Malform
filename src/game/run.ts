@@ -82,6 +82,10 @@ export interface SummaryUpgrade {
   count: number;
 }
 
+/** Out-of-combat health regeneration: after this many seconds without damage, heal this fraction of max health per second. */
+export const REGEN_DELAY = 5;
+export const REGEN_RATE = 0.02;
+
 export const CHARM_POINTS = { green: 1, red: 2, gold: 4 } as const;
 /** Upgrade bar goal climbs steeply: 4, 9, 17, 30, 48, 71, 100, 136 ... */
 export const charmGoalForLevel = (level: number) => 4 + level * 4 + Math.floor(level * level * 1.2) + Math.floor(level * level * level * 0.04);
@@ -123,6 +127,8 @@ export class RunState {
   stats: CombatStats = createBaseStats();
   maxHealth = 100;
   health = 100;
+  /** Seconds left before passive health regeneration starts after a hit. */
+  regenDelay = 0;
   phoenixCooldown = 0;
   shotsFired = 0;
   ringCounter = 0;
