@@ -20,11 +20,11 @@ export interface WeatherDef {
 }
 
 export const WEATHER_DEFS: Record<WeatherKind, WeatherDef> = {
-  clear: { label: 'CLEAR', blurb: 'Quiet night', eventTag: 'CALM', effect: 'The skies open up. Full visibility and steady footing.', params: { rain: 0, wet: 0.12, fog: 0, cloud: 0.05, storm: 0, wind: 0.18 } },
-  overcast: { label: 'OVERCAST', blurb: 'Heavy clouds', eventTag: 'CLOUD COVER', effect: 'Heavy clouds roll in. No penalty, but rain may follow.', params: { rain: 0.04, wet: 0.4, fog: 0.08, cloud: 0.68, storm: 0, wind: 0.34 } },
-  rain: { label: 'RAIN', blurb: 'Slick · +8% speed', eventTag: 'RAIN', effect: 'Rain: wet streets speed you up 8%, but you slide and stop slower. Storms can follow.', params: { rain: 0.72, wet: 1, fog: 0.14, cloud: 0.82, storm: 0, wind: 0.55 } },
-  storm: { label: 'THUNDERSTORM', blurb: 'Strikes everyone', eventTag: 'SEVERE', effect: 'Thunderstorm: lightning hits infected and can hit you. Wind widens your weapon spread.', params: { rain: 1, wet: 1, fog: 0.18, cloud: 0.96, storm: 1, wind: 0.92 } },
-  fog: { label: 'FOG', blurb: 'Low visibility', eventTag: 'LOW VISIBILITY', effect: 'Fog: dense fog cuts your targeting range by 20%. Threats appear late and aim is harder.', params: { rain: 0.06, wet: 0.7, fog: 1, cloud: 0.62, storm: 0, wind: 0.1 } },
+  clear: { label: 'CLEAR', blurb: 'No effect on you', eventTag: 'CALM', effect: 'The skies open up. No effect on you: full visibility and steady footing.', params: { rain: 0, wet: 0.12, fog: 0, cloud: 0.05, storm: 0, wind: 0.18 } },
+  overcast: { label: 'OVERCAST', blurb: 'Clouds only · no effect', eventTag: 'CLOUD COVER', effect: 'Heavy clouds roll in. No effect on you, but rain may follow.', params: { rain: 0.04, wet: 0.4, fog: 0.08, cloud: 0.68, storm: 0, wind: 0.34 } },
+  rain: { label: 'RAIN', blurb: 'YOU: +8% speed · slippery', eventTag: 'RAIN', effect: 'Rain: you move 8% faster on wet streets, but you slide and stop slower. Storms can follow.', params: { rain: 0.72, wet: 1, fog: 0.14, cloud: 0.82, storm: 0, wind: 0.55 } },
+  storm: { label: 'THUNDERSTORM', blurb: 'YOU: +35% spread · lightning', eventTag: 'SEVERE', effect: 'Thunderstorm: lightning hits infected and can strike you. Wind widens your weapon spread by up to 35%.', params: { rain: 1, wet: 1, fog: 0.18, cloud: 0.96, storm: 1, wind: 0.92 } },
+  fog: { label: 'FOG', blurb: 'YOU: −20% target range', eventTag: 'LOW VISIBILITY', effect: 'Fog: dense fog cuts your targeting and shooting range by 20%. Threats appear late.', params: { rain: 0.06, wet: 0.7, fog: 1, cloud: 0.62, storm: 0, wind: 0.1 } },
 };
 
 interface RainDrop {
@@ -43,12 +43,15 @@ interface Splash {
   max: number;
 }
 
+/** Seconds into a fresh run before the first weather event (rain) arrives. */
+const OPENING_WEATHER_DELAY = 16;
+
 export class WeatherSystem {
   current: WeatherKind = 'clear';
   target: WeatherKind = 'clear';
   time = 0;
   phaseTimer = 0;
-  phaseDuration = 34;
+  phaseDuration = OPENING_WEATHER_DELAY;
   transition = 1;
   transitionSpeed = 1 / 12;
   params: WeatherParams = { ...WEATHER_DEFS.clear.params };
@@ -70,17 +73,18 @@ export class WeatherSystem {
     this.params = { ...WEATHER_DEFS[initial].params };
     this.wetness = this.params.wet;
     this.forced = forced;
-    this.phaseDuration = 34;
+    this.phaseDuration = OPENING_WEATHER_DELAY;
   }
 
-  reset() {
+  /** Resets to clear weather. firstEventDelay is the seconds until the first weather event (rain). */
+  reset(firstEventDelay = OPENING_WEATHER_DELAY) {
     if (this.forced) return;
     this.current = 'clear';
     this.target = 'clear';
     this.params = { ...WEATHER_DEFS.clear.params };
     this.wetness = 0.12;
     this.phaseTimer = 0;
-    this.phaseDuration = 34;
+    this.phaseDuration = firstEventDelay;
     this.transition = 1;
     this.lightningFlash = 0;
     this.lightningTimer = 5;
@@ -118,7 +122,8 @@ export class WeatherSystem {
       ['clear', 1.1], ['overcast', 1.5], ['rain', 1.8], ['storm', 1.2], ['fog', 0.95],
     ].filter(([k]) => k !== this.target) as [WeatherKind, number][];
     if (this.transitions === 0) {
-      this.startTransition('overcast');
+      // Rain is the opening weather event: it looks alive and speeds the survivor up 8%.
+      this.startTransition('rain');
       this.transitions++;
       return;
     }

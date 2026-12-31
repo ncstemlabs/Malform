@@ -3,9 +3,11 @@ import { WEAPONS, STARTER_WEAPONS, normalizePhase } from '../data/weapons';
 import { inflateCoins } from '../data/economy';
 import { CHARMS, DEFAULT_CHARM, STARTER_CHARMS } from '../data/charms';
 import { STARTER_ULTIMATES } from '../data/ultimates';
-import { DEFAULT_AVATAR, AVATARS } from '../data/avatars';
+import { DEFAULT_AVATAR, AVATARS, AVATAR_COLOR_RE } from '../data/avatars';
+import type { AvatarColors } from '../data/avatars';
 import { DEFAULT_KEYBINDS, sanitizeKeybinds } from './keybinds';
 import type { BindAction } from './keybinds';
+import type { ContractId, DailyContract } from '../data/retention';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export const GRAPHICS_PRESETS: GraphicsQuality[] = ['low', 'medium', 'high'];
@@ -59,11 +61,19 @@ export interface Profile {
   equippedCharm: string;
   /** Selected survivor avatar id. */
   avatar: string;
+  /** Custom avatar colors. Null uses the selected preset colors. */
+  avatarColors: AvatarColors | null;
   /** Ultimates unlocked permanently. */
   unlockedUltimates: string[];
   equippedUltimate: string;
   /** Permanent account-wide upgrade ranks. */
   globalUpgrades: Record<string, number>;
+  /** Daily login streak: last claim date (YYYY-MM-DD, local) and current streak length. */
+  dailyStreak: number;
+  dailyLastClaim: string;
+  /** Daily contracts: the calendar day the board belongs to and its three contracts. */
+  contractDay: string;
+  contracts: DailyContract[];
   stats: Stats;
   settings: Settings;
 }
@@ -100,7 +110,7 @@ const defaultStats = (): Stats => ({
   totalCharms: 0,
   totalHeadsEarned: 0,
   bossesDefeated: 0,
-  bossKills: { colossus: 0, stalker: 0, broodmother: 0, abomination: 0, origin: 0 },
+  bossKills: { colossus: 0, stalker: 0, broodmother: 0, abomination: 0, reaper: 0, siren: 0, warden: 0, origin: 0 },
   headshots: 0,
   upgradesPicked: 0,
   ultimatesUsed: 0,
@@ -119,9 +129,14 @@ export const createDefaultProfile = (): Profile => ({
   unlockedCharms: [...STARTER_CHARMS],
   equippedCharm: DEFAULT_CHARM,
   avatar: DEFAULT_AVATAR,
+  avatarColors: null,
   unlockedUltimates: [...STARTER_ULTIMATES],
   equippedUltimate: STARTER_ULTIMATES[0],
   globalUpgrades: {},
+  dailyStreak: 0,
+  dailyLastClaim: '',
+  contractDay: '',
+  contracts: [],
   stats: defaultStats(),
   settings: defaultSettings(),
 });
@@ -153,6 +168,27 @@ export const loadProfile = (): Profile => {
     p.settings.hardcore = Boolean(p.settings.hardcore);
     p.settings.keybinds = sanitizeKeybinds((parsed.settings as Partial<Settings> | undefined)?.keybinds);
     if (!AVATARS[p.avatar]) p.avatar = DEFAULT_AVATAR;
+    p.dailyStreak = Math.max(0, Number.isFinite(p.dailyStreak) ? Math.floor(p.dailyStreak) : 0);
+    p.dailyLastClaim = typeof p.dailyLastClaim === 'string' ? p.dailyLastClaim : '';
+    p.contractDay = typeof p.contractDay === 'string' ? p.contractDay : '';
+    const validContractIds: ContractId[] = ['kills', 'time', 'coins', 'charms', 'heads', 'bosses'];
+    p.contracts = Array.isArray(parsed.contracts)
+      ? parsed.contracts
+        .filter((c): c is DailyContract => !!c && typeof c === 'object' && validContractIds.includes((c as DailyContract).id))
+        .map((c) => ({
+          id: c.id,
+          goal: Math.max(1, Math.floor(Number(c.goal) || 1)),
+          progress: Math.max(0, Math.floor(Number(c.progress) || 0)),
+          claimed: Boolean(c.claimed),
+          reward: Math.max(1, Math.floor(Number(c.reward) || 100)),
+        }))
+      : [];
+    const rawColors = parsed.avatarColors as Partial<AvatarColors> | null | undefined;
+    p.avatarColors = rawColors && typeof rawColors === 'object' &&
+      AVATAR_COLOR_RE.test(String(rawColors.suit ?? '')) && AVATAR_COLOR_RE.test(String(rawColors.trim ?? '')) &&
+      AVATAR_COLOR_RE.test(String(rawColors.visor ?? '')) && AVATAR_COLOR_RE.test(String(rawColors.scarf ?? ''))
+      ? { suit: String(rawColors.suit).toLowerCase(), trim: String(rawColors.trim).toLowerCase(), visor: String(rawColors.visor).toLowerCase(), scarf: String(rawColors.scarf).toLowerCase() }
+      : null;
     p.unlockedWeapons = Array.from(new Set([...STARTER_WEAPONS, ...(Array.isArray(parsed.unlockedWeapons) ? parsed.unlockedWeapons : [])])).filter(
       (id) => !!WEAPONS[id] && !WEAPONS[id].tutorialOnly,
     );
@@ -187,6 +223,37 @@ export const saveProfile = (p: Profile) => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(p));
   } catch {
     /* storage may be unavailable: keep playing in memory */
+  }
+};
+
+/** Mid-run snapshot key. Separate from the profile so a new run can overwrite it cleanly. */
+export const RUN_SAVE_KEY = 'malform.run.v1';
+
+export const writeRunSave = (data: unknown): void => {
+  try {
+    localStorage.setItem(RUN_SAVE_KEY, JSON.stringify(data));
+  } catch {
+    /* storage may be unavailable */
+  }
+};
+
+export const readRunSave = (): unknown | null => {
+  try {
+    const raw = localStorage.getItem(RUN_SAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { version?: number; run?: unknown } | null;
+    if (!parsed || parsed.version !== 1 || !parsed.run) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+export const clearRunSave = (): void => {
+  try {
+    localStorage.removeItem(RUN_SAVE_KEY);
+  } catch {
+    /* storage may be unavailable */
   }
 };
 

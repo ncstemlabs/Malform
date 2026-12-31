@@ -1,7 +1,7 @@
 import { clamp, lerpAngle, TAU } from '../core/utils';
 import { resolveCircle } from '../core/collision';
 import { CHARMS } from '../data/charms';
-import { avatarOf } from '../data/avatars';
+import { resolveAvatar } from '../data/avatars';
 import type { CharmDef } from '../data/charms';
 import type { Game } from './Game';
 import { REGEN_RATE } from './run';
@@ -64,10 +64,10 @@ export const updatePlayer = (game: Game, dt: number) => {
   p.moving = moving;
 
   const s = run.stats;
-  // Passive regeneration: 5 seconds after the last hit, heal 2% of max health per second (Field Medic boosts it).
+  // Passive regeneration: 5 seconds after the last hit, heal 2% of max health per second (Field Medic and Rapid Recovery boost it).
   if (run.regenDelay > 0) run.regenDelay = Math.max(0, run.regenDelay - dt);
   else if (run.health > 0 && run.health < run.maxHealth) {
-    run.health = Math.min(run.maxHealth, run.health + run.maxHealth * REGEN_RATE * s.healingMult * dt);
+    run.health = Math.min(run.maxHealth, run.health + run.maxHealth * REGEN_RATE * s.healingMult * s.regenMult * dt);
   }
   const lowHealth = run.health / run.maxHealth < 0.35;
   // Rain: slick streets give 8% more top speed but much less grip, so starts and stops slide.
@@ -455,7 +455,7 @@ export const drawPlayer = (ctx: CanvasRenderingContext2D, game: Game, time: numb
   const run = game.run;
   if (!run) return;
   const pAngle = p.aimAngle;
-  const av = avatarOf(game.profile.avatar);
+  const av = resolveAvatar(game.profile);
   ctx.save();
   ctx.translate(p.x, p.y);
 

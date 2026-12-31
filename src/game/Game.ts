@@ -1,11 +1,11 @@
 import { clamp, dist, formatTime, pickWeighted, rand, randInt, TAU } from '../core/utils';
-import { baseHeadshotChance, clearProfile, createDefaultProfile, hasStoredProfile, loadProfile, saveProfile, trainingCost, weaponPhase } from '../core/storage';
+import { baseHeadshotChance, clearProfile, clearRunSave, createDefaultProfile, hasStoredProfile, loadProfile, readRunSave, saveProfile, trainingCost, weaponPhase, writeRunSave } from '../core/storage';
 import type { GraphicsQuality, Profile } from '../core/storage';
 import { RESERVED_KEYS, contextOf, keyLabel, sanitizeKeybinds } from '../core/keybinds';
 import type { BindAction } from '../core/keybinds';
 import type { BossId, EnemyKind, GameState, SlotKey, WeatherKind } from '../core/types';
 import { WEAPONS, SLOT_LABELS, buildGunRuntime, buildMeleeRuntime, buildUtilityRuntime, createBaseStats, normalizePhase, phaseUpgradeCost, phaseBonusText, weaponsUnlockedAtPhase } from '../data/weapons';
-import { COIN_INFLATION } from '../data/economy';
+import { COIN_INFLATION, FIRST_KILL_BONUS, REVIVE_BASE_COINS, REVIVE_GROWTH, rerollCostFor } from '../data/economy';
 import type { CombatStats, GunRuntime } from '../data/weapons';
 import { CHARMS } from '../data/charms';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
@@ -15,7 +15,8 @@ import { getShopItem, getShopView, getResearchView } from '../data/shop';
 import { ULTIMATES } from '../data/ultimates';
 import type { UltimateId } from '../data/ultimates';
 import { GLOBAL_BY_ID, globalBonuses } from '../data/global';
-import { AVATARS } from '../data/avatars';
+import { AVATARS, AVATAR_COLOR_RE, resolveAvatar } from '../data/avatars';
+import type { AvatarColors } from '../data/avatars';
 import { WEATHER_DEFS } from '../systems/weather';
 import { NIGHTMARE_CAP } from '../systems/difficulty';
 import { buildWorld, districtAt, type WorldData } from '../world/world';
@@ -28,8 +29,9 @@ import { WeatherSystem } from '../systems/weather';
 import { DifficultySystem, bossEntryAt } from '../systems/difficulty';
 import { FlowField } from '../systems/pathfinding';
 import { UI } from '../ui/UI';
-import { RunState } from './run';
-import type { SummaryUpgrade } from './run';
+import { RunState, createModifiers } from './run';
+import type { RunModifiers, SummaryUpgrade } from './run';
+import { CONTRACT_META, advanceContracts, dailyAvailable, dailyRewardFor, ensureDaily, nextStreakDay, todayKey } from '../data/retention';
 import { createPlayer, drawPlayer, updatePlayer } from './player';
 import type { PlayerState } from './player';
 import { spawnBossEnemy, spawnEnemy, findSpawnPosition, updateEnemies, drawEnemies } from './enemies';
@@ -74,8 +76,69 @@ export interface RunSummary {
 
 export type ShopReturn = 'menu' | 'run' | 'dead';
 
+export interface SavedRunInfo {
+  time: number;
+  kills: number;
+  level: number;
+  bosses: number;
+  health: number;
+  maxHealth: number;
+  coinsEarned: number;
+  savedAt: number;
+}
+
+interface RunSnapshotV1 {
+  version: 1;
+  savedAt: number;
+  run: Record<string, unknown>;
+  enemies: Enemy[];
+  pickups: Pickup[];
+  player: { x: number; y: number; aimAngle: number };
+  idCounter: number;
+  game: {
+    bossScheduleIndex: number; directorTimer: number; bossDefeatedCount: number; maxBossIndex: number;
+    maxTierAnnounced: boolean; maxTierTimer: number; streak: number; streakTimer: number; streakBest: number; lastKillAt: number;
+    nextSupplyAt: number; nextSurgeAt: number; nextEliteAt: number; difficultyMaxReached: boolean;
+  };
+  drone?: DroneState;
+  mines?: Mine[];
+  fireZones?: FireZone[];
+  shockFields?: ShockField[];
+  weather?: WeatherKind;
+}
+
+/**
+ * RunState fields that are rebuilt from the profile on restore. Every other own field of the live run is saved
+ * automatically, so new run fields are never silently lost when a run is continued.
+ */
+const RUN_SNAPSHOT_EXCLUDE = new Set(['profile', 'globals', 'stats', 'guns', 'meleeRt', 'utilityRt', 'mode']);
+
+/** Reads the saved mid-run snapshot summary shown on the main menu. Returns null when nothing valid is saved. */
+export const savedRunInfo = (): SavedRunInfo | null => {
+  const raw = readRunSave() as Partial<RunSnapshotV1> | null;
+  if (!raw || !raw.run || typeof raw.run !== 'object') return null;
+  const run = raw.run as Record<string, unknown>;
+  const time = Number(run.elapsed);
+  if (!Number.isFinite(time) || time <= 0) return null;
+  const maxHealth = Math.max(1, Number(run.maxHealth) || 100);
+  const health = Math.min(maxHealth, Math.max(0, Number(run.health) || 0));
+  if (health <= 0) return null;
+  return {
+    time,
+    kills: Math.max(0, Number(run.kills) || 0),
+    level: Math.max(0, Number(run.charmLevel) || 0),
+    bosses: Array.isArray(run.bossKills) ? run.bossKills.length : 0,
+    health,
+    maxHealth,
+    coinsEarned: Math.max(0, Number(run.coinsEarned) || 0),
+    savedAt: Number(raw.savedAt) || Date.now(),
+  };
+};
+
 /** Seconds the survivor spends climbing into the Helicopter Gunship before it takes off and fires. */
 export const GUNSHIP_BOARD_TIME = 0.9;
+/** Seconds the run-start OUTBREAK banner stays up. The first upgrade screen waits for it to finish. */
+const OPENING_BANNER_TIME = 2.8;
 
 export class Game {
   world: WorldData;
@@ -92,6 +155,7 @@ export class Game {
   state: GameState = 'title';
   settingsReturn: GameState = 'menu';
   shopReturn: ShopReturn = 'menu';
+  codexReturn: 'menu' | 'paused' = 'menu';
   run: RunState | null = null;
   player: PlayerState;
 
@@ -134,9 +198,14 @@ export class Game {
   bossScheduleIndex = 0;
   directorTimer = 0;
   bossDefeatedCount = 0;
+  /** Field event clocks: supply caches, horde surges and elite bounties. */
+  nextSupplyAt = 22;
+  nextSurgeAt = 40;
+  nextEliteAt = 78;
   lastDistrictId = '';
   lastDistrictCheck = 0;
   private idCounter = 1;
+  private runSaveTimer = 0;
   tutorial: TutorialState | null = null;
   currentCards: UpgradeCard[] = [];
   summary: RunSummary | null = null;
@@ -160,6 +229,7 @@ export class Game {
 
   constructor(profile?: Profile) {
     this.profile = profile ?? loadProfile();
+    if (ensureDaily(this.profile)) saveProfile(this.profile);
     this.input.setBinds(this.profile.settings.keybinds);
     this.world = buildWorld();
     this.bgCanvas = createWorldCanvas(this.world);
@@ -198,6 +268,13 @@ export class Game {
     window.addEventListener('blur', () => {
       if (this.state === 'playing') this.pauseGame();
     });
+    // Swiping the app away or closing the tab saves the current run so it can be continued later.
+    const saveOnLeave = () => {
+      this.saveNow();
+      if (this.run && this.run.mode === 'normal' && !this.runFinalized && this.run.health > 0 && this.player.alive) this.writeRunSnapshot();
+    };
+    window.addEventListener('pagehide', saveOnLeave);
+    window.addEventListener('beforeunload', saveOnLeave);
     this.applyAudioSettings();
     this.ui.applySettings();
     this.touch.syncMode();
@@ -373,9 +450,13 @@ export class Game {
     this.cam.shakeX = 0;
     this.cam.shakeY = 0;
     this.hurtVignette = 0;
-    this.directorTimer = 1.4;
+    this.directorTimer = 0.6;
     this.bossScheduleIndex = 0;
     this.bossDefeatedCount = 0;
+    this.nextSupplyAt = 22;
+    this.nextSurgeAt = 40;
+    this.nextEliteAt = 78;
+    this.runSaveTimer = 0;
     this.lastDistrictId = '';
     this.lastDistrictCheck = 0;
     this.currentCards = [];
@@ -419,6 +500,8 @@ export class Game {
 
   startRun() {
     if (this.run && this.run.mode === 'normal') this.finalizeRun(false);
+    // A new run replaces any saved run from before.
+    clearRunSave();
     this.run = new RunState(this.profile, 'normal');
     this.tutorial = null;
     this.resetGameplay();
@@ -434,11 +517,14 @@ export class Game {
     if (this.run.hardcore) {
       this.ui.toast('HARDCORE MODE ACTIVE — enemies hit harder, spawn faster and drop more coins.', 'danger', 'skull');
     }
-    // First infected appear just outside the opening circle, slow and sparse.
-    for (let i = 0; i < 5; i++) {
-      const pos = findSpawnPosition(this, { x: this.player.x, y: this.player.y, min: 370, max: 520 });
-      spawnEnemy(this, 'walker', pos.x, pos.y, {});
+    // Opening rush: a weak ring of walkers emerges near weapon range so the fight starts at once.
+    for (let i = 0; i < 8; i++) {
+      const pos = findSpawnPosition(this, { x: this.player.x, y: this.player.y, min: 250, max: 420 });
+      const e = spawnEnemy(this, 'walker', pos.x, pos.y, {});
+      this.spawnPortalFx(e.x, e.y, '#7fa66a');
     }
+    this.audio.play('portal', 0.7);
+    this.ui.announce('FALLEN CITY QUARANTINE', 'OUTBREAK', 'Kill the infected · Bank their coins · Upgrade fast', 'danger', OPENING_BANNER_TIME);
     this.ui.updateHud(this);
   }
 
@@ -448,6 +534,8 @@ export class Game {
     const returning = this.profile.stats.runs > 0;
     this.run = new RunState(this.profile, 'tutorial');
     this.resetGameplay();
+    // Training stays clear: no weather shifts mid-lesson.
+    this.weather.reset(99999);
     this.tutorial = createTutorialState(returning);
     this.state = 'playing';
     this.audio.unlock();
@@ -504,6 +592,8 @@ export class Game {
   enterMenu() {
     this.resetInput();
     this.touch?.reset();
+    if (ensureDaily(this.profile)) this.saveNow();
+    this.runSaveTimer = 0;
     this.run = null;
     this.tutorial = null;
     this.state = 'menu';
@@ -552,10 +642,33 @@ export class Game {
     }
   }
 
+  /** Opens the Codex from the main menu or from the pause screen. */
+  openCodex(returnState: 'menu' | 'paused' = 'menu') {
+    if (returnState === 'paused' && this.state !== 'paused') return;
+    this.codexReturn = returnState;
+    this.state = 'codex';
+    this.resetInput();
+    this.ui.showCodex();
+  }
+
+  closeCodex() {
+    if (this.state !== 'codex') return;
+    this.resetInput();
+    if (this.codexReturn === 'paused' && this.run) {
+      this.state = 'paused';
+      this.ui.showPause();
+    } else {
+      this.codexReturn = 'menu';
+      this.enterMenu();
+    }
+  }
+
   pauseGame() {
     if (this.state !== 'playing' || !this.run) return;
     this.state = 'paused';
     this.resetInput();
+    this.writeRunSnapshot();
+    this.saveNow();
     this.ui.showPause();
   }
 
@@ -615,6 +728,210 @@ export class Game {
     this.run = null;
     this.runFinalized = false;
     this.enterMenu();
+  }
+
+  /** Leaves a normal run from the pause menu without ending it: the run is saved and CONTINUE RUN brings it back. */
+  saveAndQuitToMenu() {
+    const run = this.run;
+    if (run && run.mode === 'normal' && !this.runFinalized && run.health > 0 && this.player.alive) {
+      this.writeRunSnapshot();
+      this.run = null;
+      this.tutorial = null;
+      this.runFinalized = false;
+      this.enterMenu();
+      this.ui.toast('Run saved. Choose CONTINUE RUN to pick it up later, or PLAY to start fresh.', 'good', 'play');
+      return;
+    }
+    this.exitToMenu();
+  }
+
+  // ─────────────── mid-run snapshot (continue later) ───────────────
+
+  private buildRunSnapshot(): RunSnapshotV1 | null {
+    const run = this.run;
+    if (!run || run.mode !== 'normal' || this.runFinalized || run.health <= 0 || !this.player.alive) return null;
+    const runData: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(run as unknown as Record<string, unknown>)) {
+      if (!RUN_SNAPSHOT_EXCLUDE.has(key) && typeof value !== 'function') runData[key] = value;
+    }
+    return {
+      version: 1,
+      savedAt: Date.now(),
+      run: runData,
+      enemies: this.enemies.filter((e) => !e.dead),
+      pickups: this.pickups.filter((pk) => !pk.collected),
+      player: { x: this.player.x, y: this.player.y, aimAngle: this.player.aimAngle },
+      idCounter: this.idCounter,
+      drone: { ...this.drone },
+      mines: this.mines.slice(),
+      fireZones: this.fireZones.slice(),
+      shockFields: this.shockFields.slice(),
+      weather: this.weather.current,
+      game: {
+        bossScheduleIndex: this.bossScheduleIndex, directorTimer: this.directorTimer, bossDefeatedCount: this.bossDefeatedCount,
+        maxBossIndex: this.maxBossIndex, maxTierAnnounced: this.maxTierAnnounced, maxTierTimer: this.maxTierTimer, streak: this.streak,
+        streakTimer: this.streakTimer, streakBest: this.streakBest, lastKillAt: this.lastKillAt, nextSupplyAt: this.nextSupplyAt,
+        nextSurgeAt: this.nextSurgeAt, nextEliteAt: this.nextEliteAt, difficultyMaxReached: this.difficulty.maxReached,
+      },
+    };
+  }
+
+  /** Writes the current normal run to storage so it can be continued after reload, app switch or quit. */
+  writeRunSnapshot(): void {
+    const snap = this.buildRunSnapshot();
+    if (snap) writeRunSave(snap);
+  }
+
+  /** Restores the saved run from the main menu. Returns false when the save is missing or invalid. */
+  continueSavedRun(): boolean {
+    const raw = readRunSave() as RunSnapshotV1 | null;
+    if (!raw || raw.version !== 1 || !raw.run || typeof raw.run !== 'object') {
+      clearRunSave();
+      return false;
+    }
+    try {
+      const savedRun = raw.run;
+      const savedMods = (savedRun.modifiers && typeof savedRun.modifiers === 'object' ? savedRun.modifiers : {}) as Partial<RunModifiers>;
+      this.run = null;
+      this.tutorial = null;
+      this.resetGameplay();
+      const run = new RunState(this.profile, 'normal');
+      const dest = run as unknown as Record<string, unknown>;
+      for (const [key, value] of Object.entries(savedRun)) {
+        if (!RUN_SNAPSHOT_EXCLUDE.has(key)) dest[key] = value;
+      }
+      run.mode = 'normal';
+      run.modifiers = {
+        ...createModifiers(),
+        ...savedMods,
+        bossBoons: Array.isArray(savedMods.bossBoons) ? savedMods.bossBoons.slice() : [],
+      };
+      if (!run.primary || !run.secondary || !run.melee || !run.utility) throw new Error('Missing weapon slots');
+      if (!Number.isFinite(Number(run.elapsed)) || Number(run.elapsed) < 0) throw new Error('Bad elapsed time');
+      run.profile = this.profile;
+      run.globals = globalBonuses(this.profile.globalUpgrades);
+      this.run = run;
+      run.recompute(false);
+      run.health = clamp(Number(savedRun.health) || run.maxHealth, 1, run.maxHealth);
+      const px = clamp(Number(raw.player?.x) || this.world.start.x, 40, this.world.w - 40);
+      const py = clamp(Number(raw.player?.y) || this.world.start.y, 40, this.world.h - 40);
+      this.player = createPlayer(px, py);
+      this.player.aimAngle = Number(raw.player?.aimAngle) || 0;
+      this.player.invuln = 1.6;
+      this.enemies = (Array.isArray(raw.enemies) ? raw.enemies : [])
+        .filter((e) => e && typeof e === 'object' && typeof e.kind === 'string' && Number.isFinite(e.x) && Number.isFinite(e.y))
+        .map((e) => ({ ...e, dead: false }));
+      this.pickups = Array.isArray(raw.pickups)
+        ? raw.pickups.filter((pk) => pk && typeof pk === 'object' && !pk.collected && typeof pk.kind === 'string' && Number.isFinite(pk.x) && Number.isFinite(pk.y))
+        : [];
+      this.enemyProjectiles = [];
+      this.projectiles = [];
+      if (raw.drone && typeof raw.drone === 'object') {
+        const d = raw.drone;
+        this.drone = {
+          ...this.drone,
+          active: Boolean(d.active),
+          timer: Number(d.timer) || 0,
+          maxTimer: Number(d.maxTimer) || this.drone.maxTimer,
+          angle: Number(d.angle) || 0,
+          x: Number(d.x) || this.player.x,
+          y: Number(d.y) || this.player.y,
+          cooldown: Number(d.cooldown) || 0,
+          shotTimer: Number(d.shotTimer) || 0,
+          targetId: typeof d.targetId === 'number' ? d.targetId : null,
+          damage: Number(d.damage) || this.drone.damage,
+          range: Number(d.range) || this.drone.range,
+          fireRate: Number(d.fireRate) || this.drone.fireRate,
+        };
+      }
+      this.mines = Array.isArray(raw.mines) ? raw.mines.filter((m) => m && Number.isFinite(m.x) && Number.isFinite(m.y)) : [];
+      this.fireZones = Array.isArray(raw.fireZones) ? raw.fireZones.filter((f) => f && Number.isFinite(f.x) && Number.isFinite(f.y)) : [];
+      this.shockFields = Array.isArray(raw.shockFields) ? raw.shockFields.filter((f) => f && Number.isFinite(f.x) && Number.isFinite(f.y)) : [];
+      if (raw.weather && raw.weather in WEATHER_DEFS) this.weather.setImmediate(raw.weather);
+      const maxId = Math.max(0, ...this.enemies.map((e) => Number(e.id) || 0), ...this.pickups.map((pk) => Number(pk.id) || 0));
+      this.idCounter = Math.max(1, Number(raw.idCounter) || 1, maxId + 1);
+      const gs = raw.game ?? ({} as RunSnapshotV1['game']);
+      this.bossScheduleIndex = Math.max(0, Number(gs.bossScheduleIndex) || 0);
+      this.directorTimer = 0.7;
+      this.bossDefeatedCount = Math.max(0, Number(gs.bossDefeatedCount) || 0);
+      this.maxBossIndex = Math.max(0, Number(gs.maxBossIndex) || 0);
+      this.maxTierAnnounced = Boolean(gs.maxTierAnnounced);
+      this.maxTierTimer = Number(gs.maxTierTimer) || 0;
+      this.streak = Number(gs.streak) || 0;
+      this.streakTimer = Number(gs.streakTimer) || 0;
+      this.streakBest = Number(gs.streakBest) || 0;
+      this.lastKillAt = Number(gs.lastKillAt) || 0;
+      this.nextSupplyAt = Number.isFinite(gs.nextSupplyAt) ? gs.nextSupplyAt : run.elapsed + 15;
+      this.nextSurgeAt = Number.isFinite(gs.nextSurgeAt) ? gs.nextSurgeAt : run.elapsed + 25;
+      this.nextEliteAt = Number.isFinite(gs.nextEliteAt) ? gs.nextEliteAt : run.elapsed + 45;
+      this.difficulty.reset();
+      this.difficulty.maxReached = Boolean(gs.difficultyMaxReached);
+      this.cam.x = this.player.x;
+      this.cam.y = this.player.y;
+      this.summary = null;
+      this.runFinalized = false;
+      this.state = 'playing';
+      this.audio.unlock();
+      this.audio.setAmbience(this.profile.settings.ambienceVolume, 0, 0);
+      this.resetInput();
+      this.primeTouchInput();
+      this.ui.hideTutorial();
+      this.ui.hideOverlay();
+      this.ui.showHud(true);
+      this.ui.hideBossCinematic();
+      this.dirty = true;
+      this.saveTimer = 1.5;
+      this.runSaveTimer = 0;
+      if (run.pendingUpgrades > 0) {
+        this.currentCards = this.rollCards();
+        this.audio.play('upgrade_ready');
+        this.showUpgradeScreen();
+      } else {
+        this.ui.updateHud(this);
+        this.ui.toast('RUN RESTORED · Health, position, upgrades and enemies are back.', 'good', 'play');
+      }
+      return true;
+    } catch {
+      this.run = null;
+      clearRunSave();
+      return false;
+    }
+  }
+
+  // ─────────────── daily rewards and contracts ───────────────
+
+  claimDailyReward(): boolean {
+    if (!dailyAvailable(this.profile)) return false;
+    const day = nextStreakDay(this.profile);
+    this.profile.dailyStreak = day;
+    this.profile.dailyLastClaim = todayKey();
+    const reward = dailyRewardFor(day);
+    this.profile.coins += reward;
+    this.dirty = true;
+    this.saveNow();
+    this.audio.unlock();
+    this.audio.play('upgrade_pick');
+    this.ui.toast(`Daily drop claimed · Day ${day} streak · +${reward.toLocaleString('en-US')} coins.`, 'gold', 'coin');
+    if (this.state === 'menu') this.ui.showMenu();
+    return true;
+  }
+
+  claimContract(index: number): boolean {
+    ensureDaily(this.profile);
+    const c = this.profile.contracts[index];
+    if (!c || c.claimed || c.progress < c.goal) {
+      this.audio.play('error');
+      return false;
+    }
+    c.claimed = true;
+    this.profile.coins += c.reward;
+    this.dirty = true;
+    this.saveNow();
+    this.audio.unlock();
+    this.audio.play('upgrade_pick');
+    this.ui.toast(`Contract complete: ${CONTRACT_META[c.id].title} · +${c.reward.toLocaleString('en-US')} coins.`, 'gold', 'check');
+    if (this.state === 'menu') this.ui.showMenu();
+    return true;
   }
 
   restartRun() {
@@ -690,8 +1007,26 @@ export class Game {
 
   equipAvatar(id: string) {
     if (!AVATARS[id]) return;
-    if (this.profile.avatar === id) return;
+    if (this.profile.avatar === id && !this.profile.avatarColors) return;
     this.profile.avatar = id;
+    // Picking a preset also clears custom colors so the preset looks as designed.
+    this.profile.avatarColors = null;
+    this.saveNow();
+    this.audio.play('click');
+    this.ui.showLoadout();
+  }
+
+  /** Applies one custom avatar color. Missing colors fall back to the equipped preset. */
+  setAvatarColor(key: keyof AvatarColors, value: string) {
+    if (!AVATAR_COLOR_RE.test(value)) return;
+    const base = resolveAvatar(this.profile);
+    this.profile.avatarColors = { suit: base.suit, trim: base.trim, visor: base.visor, scarf: base.scarf, [key]: value.toLowerCase() };
+    this.saveNow();
+  }
+
+  resetAvatarColors() {
+    if (!this.profile.avatarColors) return;
+    this.profile.avatarColors = null;
     this.saveNow();
     this.audio.play('click');
     this.ui.showLoadout();
@@ -719,6 +1054,7 @@ export class Game {
 
   resetProgress() {
     const keepSettings = { ...this.profile.settings };
+    clearRunSave();
     this.profile = createDefaultProfile();
     this.profile.settings = keepSettings;
     this.saveNow();
@@ -916,16 +1252,49 @@ export class Game {
     return true;
   }
 
-  rerollUpgrade() {
+  /** Coin price of the next reroll in this run: 50, 95, 180, 345, 650 ... (exponential). */
+  rerollCost(): number {
+    return this.run ? rerollCostFor(this.run.rerollBuys) : 0;
+  }
+
+  /** Rerolls the current upgrade cards. useToken spends a free Second Chance token, otherwise coins are charged. */
+  rerollUpgrade(useToken = false) {
     if (this.state !== 'upgrade' || !this.run) return;
-    if (this.run.modifiers.secondChances <= 0) {
-      this.audio.play('error');
-      return;
+    const run = this.run;
+    if (useToken) {
+      if (run.modifiers.secondChances <= 0) {
+        this.audio.play('error');
+        return;
+      }
+      run.modifiers.secondChances--;
+    } else {
+      if (run.mode === 'tutorial') {
+        // Coin rerolls are disabled in training so real bank coins are never spent there.
+        this.audio.play('error');
+        this.ui.toast('Coin rerolls are only available in normal runs.', 'info', 'reroll');
+        return;
+      }
+      const cost = this.rerollCost();
+      if (this.profile.coins < cost) {
+        this.audio.play('error');
+        this.ui.toast(`Reroll costs ${cost.toLocaleString('en-US')} coins. You need ${(cost - this.profile.coins).toLocaleString('en-US')} more.`, 'warn', 'reroll');
+        return;
+      }
+      this.profile.coins -= cost;
+      run.rerollBuys++;
+      this.saveNow();
     }
-    this.run.modifiers.secondChances--;
     this.currentCards = this.rollCards();
     this.audio.play('click');
-    this.ui.showUpgrade(this.currentCards, this.run.modifiers.secondChances, this.run.modifiers.scanner);
+    this.showUpgradeScreen();
+  }
+
+  private showUpgradeScreen() {
+    const run = this.run;
+    if (!run) return;
+    this.ui.showUpgrade(this.currentCards, run.modifiers.secondChances, run.modifiers.scanner, {
+      coins: this.profile.coins, rerollCost: run.mode === 'tutorial' ? 0 : this.rerollCost(), stacks: run.stacks,
+    });
   }
 
   private rollCards(): UpgradeCard[] {
@@ -939,7 +1308,7 @@ export class Game {
     this.resetInput();
     this.currentCards = this.rollCards();
     this.audio.play('upgrade_ready');
-    this.ui.showUpgrade(this.currentCards, this.run.modifiers.secondChances, this.run.modifiers.scanner);
+    this.showUpgradeScreen();
   }
 
   selectUpgrade(index: number) {
@@ -963,7 +1332,7 @@ export class Game {
       this.currentCards = this.rollCards();
       this.audio.play('upgrade_ready');
       this.resetInput();
-      this.ui.showUpgrade(this.currentCards, run.modifiers.secondChances, run.modifiers.scanner);
+      this.showUpgradeScreen();
       return;
     }
     this.state = 'playing';
@@ -978,6 +1347,7 @@ export class Game {
     if (this.summary && this.runFinalized) return this.summary;
     const run = this.run;
     this.runFinalized = true;
+    if (run && run.mode === 'normal') clearRunSave();
     if (!run) {
       const empty: RunSummary = {
         mode: 'normal', time: 0, kills: 0, headshots: 0, coinsEarned: 0, headsEarned: 0, charmsCollected: 0, bossesDefeated: [], bossNames: [],
@@ -1004,6 +1374,11 @@ export class Game {
       st.headshots += run.headshots;
       st.upgradesPicked += run.upgradeHistory.length;
       st.ultimatesUsed += run.ultimatesUsed;
+      // Daily contracts progress from finished normal runs.
+      const done = advanceContracts(this.profile, {
+        kills: run.kills, time: run.elapsed, coins: run.coinsEarned, charms: Math.floor(run.charmsCollected), heads: run.headsEarned, bosses: bosses.length,
+      });
+      if (done > 0) this.ui.toast(`${done} daily contract${done === 1 ? ' is' : 's are'} ready to claim on the main menu.`, 'gold', 'check');
     }
     const summary: RunSummary = {
       mode: run.mode,
@@ -1034,9 +1409,11 @@ export class Game {
   reviveCost(): number {
     const run = this.run;
     if (!run || run.mode === 'tutorial') return 0;
-    // 1.3.2 price inflation: the revive price rises with every other coin price.
-    const base = 5000 * COIN_INFLATION * Math.pow(2.7, run.reviveCount) * (run.hardcore ? 1.5 : 1);
-    const discounted = base * (1 - clamp(run.stats.reviveDiscount, 0, 0.7));
+    // First revive starts at REVIVE_BASE_COINS × COIN_INFLATION (1,500 coins); each later revive costs REVIVE_GROWTH× more.
+    // Round to clean 100-coin steps at every step so the "next one costs" preview on the death screen matches exactly.
+    let cost = REVIVE_BASE_COINS * COIN_INFLATION * (run.hardcore ? 1.5 : 1);
+    for (let i = 0; i < run.reviveCount; i++) cost = Math.round((cost * REVIVE_GROWTH) / 100) * 100;
+    const discounted = cost * (1 - clamp(run.stats.reviveDiscount, 0, 0.7));
     return Math.max(100, Math.round(discounted / 100) * 100);
   }
 
@@ -1079,6 +1456,7 @@ export class Game {
     this.ui.announce('BACK IN THE FIGHT', 'REVIVED', `Revive ${run.reviveCount} paid · next revive costs more.`, 'gold', 2.8);
     this.markDirty();
     this.saveNow();
+    this.writeRunSnapshot();
   }
 
   private ultimateTarget(): { x: number; y: number } {
@@ -1318,6 +1696,7 @@ export class Game {
   onPlayerDeath() {
     if (this.state === 'dead') return;
     const run = this.run;
+    if (run && run.mode === 'normal') clearRunSave();
     this.audio.play('death');
     this.state = 'dead';
     this.resetInput();
@@ -1358,6 +1737,16 @@ export class Game {
       onTutorialEnemyKilled(this, e);
       return;
     }
+    // Opening hook: the first kill of a run pays a small coin bonus.
+    if (e.kind !== 'egg' && !run.firstKillRewarded) {
+      run.firstKillRewarded = true;
+      const bonus = FIRST_KILL_BONUS;
+      this.profile.coins += bonus;
+      run.coinsEarned += bonus;
+      this.addFloat(this.player.x, this.player.y - 66, `FIRST KILL  +${bonus} COINS`, '#ffd76a', 16, true);
+      this.audio.play('coin');
+      this.markDirty();
+    }
     // Brood Eggs do not count as kills, so hatching or destroying one does not extend the killstreak either.
     if (e.kind !== 'egg') this.registerStreakKill(headshot);
   }
@@ -1386,7 +1775,7 @@ export class Game {
     // Every 20 kills in one chain pays a small, capped coin bonus.
     if (this.streak % 20 === 0) {
       const tier = this.streak / 20;
-      const bonus = Math.min(90, 10 + tier * 6);
+      const bonus = Math.min(180, 20 + tier * 12);
       this.profile.coins += bonus;
       run.coinsEarned += bonus;
       this.addFloat(this.player.x, this.player.y - 68, `KILLSTREAK ×${this.streak}   +${bonus} COINS`, '#ffd76a', 18, true);
@@ -1526,6 +1915,50 @@ export class Game {
     this.markDirty();
   }
 
+  /** Field event: a nearby cache with ammo, a medkit, coins and a red charm. */
+  private runSupplyDrop() {
+    const p = this.player;
+    const spot = findSpawnPosition(this, { x: p.x, y: p.y, min: 170, max: 270 });
+    this.spawnPortalFx(spot.x, spot.y, '#ffd15a');
+    this.spawnShockwave(spot.x, spot.y, 16, 90, 0.6, '#ffd15a', 3);
+    spawnPickupAt(this, 'ammo', spot.x - 18, spot.y, 1, true, 45);
+    spawnPickupAt(this, 'health', spot.x + 18, spot.y, 1, true, 45);
+    for (let i = 0; i < 4; i++) spawnPickupAt(this, 'coin', spot.x + rand(-16, 16), spot.y + rand(-16, 16), randInt(8, 16), true, 45);
+    spawnPickupAt(this, 'charm_red', spot.x, spot.y + 10, 2, true, 45);
+    this.addFloat(spot.x, spot.y - 30, 'SUPPLY DROP', '#ffd15a', 15, true);
+    this.audio.play('charm', 0.7);
+    this.ui.toast('SUPPLY DROP · Cache with ammo, medkit, coins and a red charm marked near you.', 'gold', 'ammo');
+  }
+
+  /** Field event: a ring of quick infected closes in from several sides. */
+  private runHordeSurge() {
+    const run = this.run!;
+    const count = 5 + Math.min(5, Math.floor(run.elapsed / 120));
+    const kinds: EnemyKind[] = run.elapsed >= 150
+      ? ['walker', 'runner', 'runner', 'spitter', 'walker', 'runner', 'spitter']
+      : ['walker', 'runner', 'walker', 'runner', 'walker', 'runner'];
+    for (let i = 0; i < count; i++) {
+      const spot = findSpawnPosition(this, { x: this.player.x, y: this.player.y, min: 340, max: 470 });
+      const e = spawnEnemy(this, kinds[i % kinds.length], spot.x, spot.y, { summoned: true });
+      e.spawnGrace = 0.4;
+      this.spawnPortalFx(e.x, e.y, '#7fa66a');
+    }
+    this.audio.play('portal', 0.8);
+    this.ui.toast(`HORDE SURGE · ${count} infected closing in from all sides.`, 'danger', 'skull');
+  }
+
+  /** Field event: an early elite that always carries a golden charm. */
+  private runEliteSighting() {
+    const spot = findSpawnPosition(this, { x: this.player.x, y: this.player.y, min: 330, max: 450 });
+    const e = spawnEnemy(this, 'elite', spot.x, spot.y, {});
+    e.spawnGrace = 0.7;
+    e.charmType = 'gold';
+    this.spawnPortalFx(e.x, e.y, '#ffc94a');
+    this.spawnShockwave(e.x, e.y, 20, 120, 0.7, '#ffc94a', 4);
+    this.audio.play('boss_arrive', 0.5);
+    this.ui.toast('BOUNTY · Elite spotted. It always drops a golden charm.', 'gold', 'crosshair');
+  }
+
   private updateDirector(dt: number) {
     const run = this.run!;
     const diff = this.difficulty.current;
@@ -1552,6 +1985,19 @@ export class Game {
           }
         }
       }
+    }
+    // Field events: supply caches, horde surges and elite bounties keep the run from going quiet.
+    if (run.elapsed >= this.nextSupplyAt) {
+      this.nextSupplyAt = run.elapsed + 105;
+      this.runSupplyDrop();
+    }
+    if (run.elapsed >= this.nextSurgeAt) {
+      this.nextSurgeAt = run.elapsed + (run.elapsed < 120 ? 62 : 88);
+      this.runHordeSurge();
+    }
+    if (run.elapsed >= this.nextEliteAt) {
+      this.nextEliteAt = run.elapsed + 118;
+      this.runEliteSighting();
     }
     // Boss schedule: fires on time OR kill count. Normally waits while a boss is alive; MAXIMUM lets packs overlap.
     const entry = bossEntryAt(this.bossScheduleIndex);
@@ -1626,7 +2072,7 @@ export class Game {
       const first = this.lastDistrictId === '';
       this.lastDistrictId = d.id;
       if (!first && this.run.elapsed > 3) {
-        this.ui.announce('NOW ENTERING', d.name, d.subtitle, 'area', 2.3);
+        this.ui.toast(`NOW ENTERING · ${d.name} — ${d.subtitle}`, 'info', 'info');
       }
     }
   }
@@ -1651,6 +2097,14 @@ export class Game {
       if (this.saveTimer <= 0) {
         this.saveNow();
         this.saveTimer = 2.5;
+      }
+    }
+    // Autosave the live run every two seconds so a swipe-out, crash or reload can continue it.
+    if (this.run && this.run.mode === 'normal' && !this.runFinalized && this.run.health > 0 && this.player.alive && this.state !== 'menu' && this.state !== 'title') {
+      this.runSaveTimer -= dt;
+      if (this.runSaveTimer <= 0) {
+        this.runSaveTimer = 2;
+        this.writeRunSnapshot();
       }
     }
     if (this.run) this.ui.updateHud(this);
@@ -1719,7 +2173,8 @@ export class Game {
     this.updateCameraFollow(dt);
     this.hurtVignette = Math.max(0, this.hurtVignette - dt * 1.8);
     if (this.hurtVignette > 0.95) this.hurtVignette = 0.95;
-    if (run.pendingUpgrades > 0) {
+    // Hold the first upgrade screen until the run-start banner ends so the opening beat is not cut off.
+    if (run.pendingUpgrades > 0 && run.elapsed >= OPENING_BANNER_TIME + 0.2) {
       this.openUpgradeSelection();
     }
     if (this.profile.coins < 0) this.profile.coins = 0;
@@ -1760,7 +2215,16 @@ export class Game {
         if (inp.consumeBind('upgrade1')) this.selectUpgrade(0);
         else if (inp.consumeBind('upgrade2')) this.selectUpgrade(1);
         else if (inp.consumeBind('upgrade3')) this.selectUpgrade(2);
-        else if (inp.consumeBind('reroll')) this.rerollUpgrade();
+        else if (inp.consumeBind('reroll')) this.rerollUpgrade(!!this.run && this.run.modifiers.secondChances > 0);
+        break;
+      case 'menu':
+        if (inp.consume('Enter')) {
+          // Enter continues a saved run when one exists, otherwise it starts a new run.
+          if (!this.continueSavedRun()) this.startRun();
+        }
+        break;
+      case 'codex':
+        if (inp.consume('Escape')) this.closeCodex();
         break;
       case 'shop':
         if (inp.consume('Escape') || inp.consumeBind('shop')) this.closeShop();
@@ -1789,7 +2253,7 @@ export class Game {
   isGameplayVisible(): boolean {
     if (!this.run) return false;
     if (this.state === 'settings') return this.settingsReturn !== 'menu';
-    return this.state === 'playing' || this.state === 'paused' || this.state === 'upgrade' || this.state === 'briefing' || this.state === 'dead' || this.state === 'tutorialComplete' || (this.state === 'shop' && this.shopReturn !== 'menu');
+    return this.state === 'playing' || this.state === 'paused' || this.state === 'upgrade' || this.state === 'briefing' || this.state === 'dead' || this.state === 'tutorialComplete' || (this.state === 'shop' && this.shopReturn !== 'menu') || (this.state === 'codex' && this.codexReturn !== 'menu');
   }
 
   /** Closes a tutorial briefing overlay (controls / bestiary / powerups) and advances to the next step. */

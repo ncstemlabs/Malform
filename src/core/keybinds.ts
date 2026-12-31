@@ -23,7 +23,7 @@ export const KEYBIND_DEFS: KeybindDef[] = [
   { action: 'moveDown', label: 'Move down', group: 'MOVEMENT', def: 'KeyS', hint: 'Arrow keys always work too' },
   { action: 'moveLeft', label: 'Move left', group: 'MOVEMENT', def: 'KeyA', hint: 'Arrow keys always work too' },
   { action: 'moveRight', label: 'Move right', group: 'MOVEMENT', def: 'KeyD', hint: 'Arrow keys always work too' },
-  { action: 'reload', label: 'Reload', group: 'COMBAT', def: 'KeyR', hint: 'Reloads the selected gun, then the other' },
+  { action: 'reload', label: 'Reload', group: 'COMBAT', def: 'KeyR', hint: 'Reloads the selected gun. No shooting while reloading; switching weapons cancels it' },
   { action: 'melee', label: 'Melee strike', group: 'COMBAT', def: 'KeyQ', hint: 'Quick-use melee at the nearest infected' },
   { action: 'utility', label: 'Use utility', group: 'COMBAT', def: 'KeyE', hint: 'Right mouse button always works too' },
   { action: 'ultimate', label: 'Ultimate', group: 'COMBAT', def: 'KeyF', hint: 'Unleash the equipped ultimate when the bar is full' },
@@ -39,7 +39,7 @@ export const KEYBIND_DEFS: KeybindDef[] = [
   { action: 'upgrade1', label: 'Upgrade card 1', group: 'UPGRADES', def: 'Digit1', hint: 'Pick the first upgrade card' },
   { action: 'upgrade2', label: 'Upgrade card 2', group: 'UPGRADES', def: 'Digit2', hint: 'Pick the second upgrade card' },
   { action: 'upgrade3', label: 'Upgrade card 3', group: 'UPGRADES', def: 'Digit3', hint: 'Pick the third upgrade card' },
-  { action: 'reroll', label: 'Reroll upgrades', group: 'UPGRADES', def: 'KeyR', hint: 'Spend a Second Chance to reroll' },
+  { action: 'reroll', label: 'Reroll upgrades', group: 'UPGRADES', def: 'KeyR', hint: 'Reroll upgrades: free Second Chance first, then coins' },
 ];
 
 export const DEFAULT_KEYBINDS = Object.fromEntries(KEYBIND_DEFS.map((d) => [d.action, d.def])) as Record<BindAction, string>;

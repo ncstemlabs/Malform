@@ -29,7 +29,7 @@ export interface ShopItem {
 
 export const SHOP_CATEGORIES: { id: ShopCategory; label: string; blurb: string; icon: string }[] = [
   { id: 'primary', label: 'PRIMARY', blurb: 'Main guns, ordered from low to high rarity. Your equipped weapon is marked EQUIPPED.', icon: 'rifle' },
-  { id: 'secondary', label: 'SECONDARY', blurb: 'Sidearms that cover your reloads and close threats.', icon: 'pistol' },
+  { id: 'secondary', label: 'SECONDARY', blurb: 'Sidearms for backup fire and close threats. They do not fire while a gun is reloading.', icon: 'pistol' },
   { id: 'melee', label: 'MELEE', blurb: 'Blades and hammers for when they get too close.', icon: 'knife' },
   { id: 'utility', label: 'UTILITY', blurb: 'Throwables, medical gear and combat drones.', icon: 'utility' },
   { id: 'ultimates', label: 'ULTIMATES', blurb: 'Permanent ultimate unlocks, cheapest first. Charge the bar, then unleash it.', icon: 'lightning' },
@@ -79,7 +79,7 @@ export const SHOP_ITEMS: ShopItem[] = [
   },
   {
     id: 'relic:second_chance', category: 'relics', name: 'Second Chance', subtitle: 'REROLL TOKEN',
-    description: 'Allows you to reroll an upgrade selection once. Consumed when used on the upgrade screen.',
+    description: 'Grants one free upgrade reroll token. You can always buy more rerolls with coins on the upgrade screen; the coin price starts at 50 and rises fast each time.',
     icon: 'reroll', tags: ['+1 REROLL', 'MAX 5', 'RUN ONLY'],
   },
   {

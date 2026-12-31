@@ -9,7 +9,7 @@ const bossDefShape = (id: BossId) => {
   const d = BOSS_DEFS[id];
   return {
     kind: 'boss' as const, name: d.name, hp: d.hp, speed: d.speed, radius: d.radius, damage: d.damage, attackCooldown: 1,
-    coinMin: 200, coinMax: 300, charmType: 'gold' as const, charmDrops: 6, color: d.accent, glow: d.glow, xpLabel: 'BOSS',
+    coinMin: 400, coinMax: 600, charmType: 'gold' as const, charmDrops: 6, color: d.accent, glow: d.glow, xpLabel: 'BOSS',
   };
 };
 
@@ -28,7 +28,7 @@ export const spawnBoss = (game: Game, bossId: BossId, x: number, y: number, cycl
     id: game.nextId(), kind: 'boss', def, name: d.name, x, y, radius: d.radius, hp, maxHp: hp, speed: d.speed, damage: d.damage,
     facing: Math.atan2(game.player.y - y, game.player.x - x), vx: 0, vy: 0, knockVx: 0, knockVy: 0, attackTimer: 0, attackCooldown: 1,
     hitFlash: 0, slowTimer: 0, slowFactor: 1, stunTimer: 0, burnTimer: 0, burnDps: 0, burnTick: 0, bleedTimer: 0, bleedDps: 0, bleedTick: 0, buffTimer: 0, anim: 0, spawnGrace: 0,
-    dead: false, charmType: 'gold', charmDrops: randInt(5, 7), coinMin: 220 + cycle * 60, coinMax: 320 + cycle * 90,
+    dead: false, charmType: 'gold', charmDrops: randInt(5, 7), coinMin: 440 + cycle * 120, coinMax: 640 + cycle * 180,
     spitTimer: 0, spitWindup: 0, strafeDir: 1, slamTimer: 0, slamWindup: 0, slamX: 0, slamY: 0, slamRadius: 0, screamTimer: 0, screamWindup: 0,
     eliteVariant: null, shield: 0, shieldMax: 0, shieldTimer: 0, abilityTimer: 0, chargeWindup: 0, chargeTimer: 0, chargeVx: 0, chargeVy: 0, chargeHit: false, attackAnim: 0,
     hatchTimer: 0, boss: b, losTimer: 0, hasLos: false, trailTimer: 0,
@@ -385,6 +385,181 @@ export const updateBoss = (game: Game, e: Enemy, dt: number) => {
       }
       game.spawnShockwave(e.x, e.y, e.radius, 170, 0.55, '#ff7a5c', 4);
       game.audio.play('boss_slam', 0.6);
+    }
+  } else if (b.id === 'reaper') {
+    const speed = e.def.speed * cycleMul * slowMul * stunMul * (phase >= 2 ? 1.12 : 1);
+    // Blink windup (vanishTimer) and scythe dash (lungeTimer)
+    if (b.vanishTimer > 0) {
+      b.vanishTimer -= dt;
+      b.alpha = 0.55 + 0.35 * Math.sin(game.time * 26);
+      if (b.vanishTimer <= 0) {
+        const a = Math.atan2(p.y - e.y, p.x - e.x);
+        b.lungeVx = Math.cos(a) * 760; b.lungeVy = Math.sin(a) * 760;
+        b.lungeTimer = 0.3; b.summonCount = 0; e.facing = a;
+        game.audio.play('melee_heavy', 0.7);
+      }
+      return;
+    }
+    if (b.lungeTimer > 0) {
+      b.lungeTimer -= dt;
+      const hit = moveBossRaw(game, e, b.lungeVx, b.lungeVy, dt);
+      if (Math.random() < 0.9) game.spawnTrail(e.x, e.y, '#9d7bff', 10);
+      if (b.summonCount === 0 && dist(e.x, e.y, p.x, p.y) < e.radius + p.radius + 16) {
+        b.summonCount = 1;
+        game.damagePlayer(e.def.damage * 1.15 * dmgMult, e.x, e.y, 'boss');
+        game.addSlashFx(e.x, e.y, e.facing, 1.4, 86, '#d6c4ff', 'reaper');
+        game.addShake(7);
+      }
+      b.alpha = 1;
+      if (hit || b.lungeTimer <= 0) {
+        e.knockVx = 0; e.knockVy = 0;
+        if (phase >= 2) {
+          const n = 7;
+          for (let i = 0; i < n; i++) {
+            const a = (i / n) * TAU + rand(-0.1, 0.1);
+            game.fireEnemyProjectile(e.x + Math.cos(a) * e.radius, e.y + Math.sin(a) * e.radius, a, 190 + b.cycle * 12, 10 * dmgMult, 'shard', '#c7a8ff', 6);
+          }
+        }
+      }
+      return;
+    }
+    // Erratic pursuit
+    const zig = Math.sin(game.time * 6.4 + e.id) * 0.85;
+    const perpX = -uy; const perpY = ux;
+    if (d > e.radius + 40) bossMove(game, e, p.x + perpX * zig * 85, p.y + perpY * zig * 85, speed, dt);
+    b.alpha = 1;
+    // Blink Reap: teleport near the survivor, mark the lane, then dash
+    if (b.abilityTimer <= 0 && e.stunTimer <= 0) {
+      b.abilityTimer = phase >= 2 ? 3.4 : 4.6;
+      const spot = openSpotNear(game, p.x, p.y, 240, 310, e.radius);
+      game.spawnPortalFx(e.x, e.y, '#9d7bff');
+      e.x = spot.x; e.y = spot.y;
+      game.spawnPortalFx(e.x, e.y, '#9d7bff');
+      game.audio.play('portal');
+      const a = Math.atan2(p.y - e.y, p.x - e.x);
+      e.facing = a;
+      game.addTelegraph('line', e.x, e.y, 0, 0.55, 0, '#9d7bff', 'boss', { x2: e.x + Math.cos(a) * 430, y2: e.y + Math.sin(a) * 430, width: 54 });
+      game.addFloat(e.x, e.y - e.radius - 24, 'BLINK REAP', '#d6c4ff', 13);
+      b.vanishTimer = 0.55;
+      return;
+    }
+    // Scythe slash
+    if (b.attackTimer <= 0 && e.stunTimer <= 0 && d < e.radius + p.radius + 44) {
+      b.attackTimer = phase >= 2 ? 0.85 : 1.05;
+      game.damagePlayer(e.def.damage * 0.9 * dmgMult, e.x, e.y, 'boss');
+      game.addSlashFx(e.x, e.y, e.facing, 1.6, 76, '#c7a8ff', 'reaper');
+      game.audio.play('melee');
+    }
+    // Shard fan
+    if (b.attack2Timer <= 0 && e.stunTimer <= 0 && d > 110) {
+      b.attack2Timer = phase >= 2 ? 2.3 : 3.1;
+      const base = Math.atan2(dy, dx);
+      const count = phase >= 2 ? 7 : 5;
+      for (let i = 0; i < count; i++) {
+        const a = base + (i - (count - 1) / 2) * 0.15;
+        game.fireEnemyProjectile(e.x + Math.cos(a) * e.radius, e.y + Math.sin(a) * e.radius, a, 290 + b.cycle * 14, 11 * dmgMult, 'shard', '#b18cff', 5);
+      }
+      game.audio.play('throw', 0.5);
+    }
+  } else if (b.id === 'siren') {
+    const speed = e.def.speed * cycleMul * slowMul * stunMul * (phase >= 2 ? 1.12 : 1);
+    // Kite at mid range and strafe
+    if (d < 240) bossMove(game, e, e.x - ux * 220, e.y - uy * 220, speed, dt);
+    else if (d > 380) bossMove(game, e, p.x, p.y, speed, dt);
+    else {
+      const strafeDir = Math.floor(game.time / 4 + e.id * 0.53) % 2 === 0 ? 1 : -1;
+      bossMove(game, e, e.x - uy * 200 * strafeDir, e.y + ux * 200 * strafeDir, speed * 0.75, dt);
+    }
+    // Death Song: rings of notes with a rotating safe lane
+    if (b.attackTimer <= 0 && e.stunTimer <= 0) {
+      b.attackTimer = phase >= 2 ? 2.8 : 3.6;
+      const count = phase >= 2 ? 16 : 12;
+      const gap = (b.patternIndex % 2) * (Math.PI / count);
+      b.patternIndex += 1;
+      const spin = b.summonCount * 0.3;
+      for (let i = 0; i < count; i++) {
+        if (i === 0 || i === 1) continue;
+        const a = (i / count) * TAU + gap + spin;
+        game.fireEnemyProjectile(e.x + Math.cos(a) * e.radius, e.y + Math.sin(a) * e.radius, a, 180 + phase * 18 + b.cycle * 10, 11 * dmgMult, 'orb', '#ff9ad8', 7);
+      }
+      b.summonCount += 1;
+      game.spawnShockwave(e.x, e.y, e.radius, e.radius + 120, 0.5, '#ff7ac8', 4);
+      game.addFloat(e.x, e.y - e.radius - 24, 'DEATH SONG', '#ffc0ea', 13);
+      game.audio.play('scream', 0.65);
+    }
+    // Crescendo: marks the survivor's area and calls adds from the flanks
+    if (b.abilityTimer <= 0 && e.stunTimer <= 0) {
+      b.abilityTimer = phase >= 2 ? 6.2 : 7.6;
+      game.addTelegraph('circle', p.x + p.vx * 0.45, p.y + p.vy * 0.45, 112, 0.95, 20 * dmgMult, '#ff7ac8', 'boss');
+      const addCount = phase >= 2 ? 4 : 3;
+      const kinds: ('runner' | 'spitter' | 'walker')[] = ['runner', 'spitter', 'runner', 'walker'];
+      for (let i = 0; i < addCount; i++) {
+        const a = rand(0, TAU);
+        const sx = clamp(p.x + Math.cos(a) * rand(210, 300), 70, game.world.w - 70);
+        const sy = clamp(p.y + Math.sin(a) * rand(210, 300), 70, game.world.h - 70);
+        if (game.enemies.length < game.difficulty.current.maxEnemies + 20 && !pointBlocked(sx, sy, 20, game.world.colliders, true)) {
+          game.summonAdd(kinds[i % kinds.length], sx, sy);
+        }
+      }
+      game.addFloat(e.x, e.y - e.radius - 26, 'CALL OF THE DEEP', '#ffd0ee', 12);
+      game.audio.play('scream', 0.85);
+    }
+    // Phase 2: sonic lances
+    if (phase >= 2 && b.attack2Timer <= 0 && e.stunTimer <= 0) {
+      b.attack2Timer = 2.9;
+      const base = Math.atan2(dy, dx);
+      for (let i = -1; i <= 1; i++) {
+        const a = base + i * 0.16;
+        game.fireEnemyProjectile(e.x + Math.cos(a) * e.radius, e.y + Math.sin(a) * e.radius, a, 380 + b.cycle * 12, 13 * dmgMult, 'shard', '#ffc0ea', 5);
+      }
+      game.audio.play('throw', 0.45);
+    }
+  } else if (b.id === 'warden') {
+    const speed = e.def.speed * cycleMul * slowMul * stunMul * (phase >= 2 ? 1.1 : 1);
+    if (d < 210) bossMove(game, e, e.x - ux * 180, e.y - uy * 180, speed, dt);
+    else if (d > 340) bossMove(game, e, p.x, p.y, speed, dt);
+    // Suppression Grid: rotating laser lanes through the Warden
+    if (b.abilityTimer <= 0 && e.stunTimer <= 0) {
+      b.abilityTimer = phase >= 2 ? 4.6 : 5.8;
+      const angle = b.patternIndex * (Math.PI / 8);
+      b.patternIndex += 1;
+      for (let i = 0; i < 2; i++) {
+        const a = angle + i * (Math.PI / 2);
+        game.addTelegraph('line', e.x - Math.cos(a) * 1000, e.y - Math.sin(a) * 1000, 0, 0.9, 22 * dmgMult, '#58c7ff', 'boss', { x2: e.x + Math.cos(a) * 1000, y2: e.y + Math.sin(a) * 1000, width: 44 });
+      }
+      game.spawnShockwave(e.x, e.y, 30, 220, 0.7, '#58c7ff', 4);
+      game.addFloat(e.x, e.y - e.radius - 26, 'SUPPRESSION GRID', '#a9e6ff', 13);
+      game.audio.play('shock', 0.6);
+      // Phase 2: deploy a sentry turret on alternating casts
+      if (phase >= 2 && b.summonCount % 2 === 0) {
+        const aliveTurrets = game.enemies.filter((x) => !x.dead && x.kind === 'turret').length;
+        if (aliveTurrets < 2) {
+          const spot = openSpotNear(game, e.x, e.y, 110, 190, 24);
+          game.summonAdd('turret', spot.x, spot.y);
+        }
+      }
+      b.summonCount += 1;
+    }
+    // Aimed orb burst
+    if (b.attackTimer <= 0 && e.stunTimer <= 0) {
+      b.attackTimer = phase >= 2 ? 2.0 : 2.7;
+      const base = Math.atan2(dy, dx);
+      const count = phase >= 2 ? 5 : 3;
+      for (let i = 0; i < count; i++) {
+        const a = base + (i - (count - 1) / 2) * 0.13;
+        game.fireEnemyProjectile(e.x + Math.cos(a) * (e.radius * 0.6), e.y + Math.sin(a) * (e.radius * 0.6), a, 265 + b.cycle * 12, 12 * dmgMult, 'orb', '#8fdcff', 6);
+      }
+      game.audio.play('shotgun', 0.45);
+    }
+    // Phase 2: pulse ring
+    if (phase >= 2 && b.attack2Timer <= 0 && e.stunTimer <= 0) {
+      b.attack2Timer = 4.4;
+      const count = 10;
+      for (let i = 0; i < count; i++) {
+        const a = (i / count) * TAU + game.time * 0.4;
+        game.fireEnemyProjectile(e.x + Math.cos(a) * e.radius, e.y + Math.sin(a) * e.radius, a, 210 + b.cycle * 10, 11 * dmgMult, 'spiral', '#a9e6ff', 6);
+      }
+      game.spawnShockwave(e.x, e.y, e.radius, 160, 0.5, '#a9e6ff', 4);
     }
   } else if (b.id === 'origin') {
     const enraged = phase >= 3;
@@ -902,6 +1077,148 @@ const gamePlayerX = (e: Enemy) => {
 };
 const gamePlayerY = (e: Enemy) => gamePlayerYRef - e.y;
 
+const drawReaper = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
+  const b = e.boss!;
+  const bob = Math.sin(t * 6 + e.id) * 2.5;
+  ctx.rotate(e.facing);
+  // trailing cloak shadows
+  for (let i = 0; i < 3; i++) {
+    const a = t * 2.2 + i * 2.1;
+    ctx.fillStyle = `rgba(60,38,110,${0.16 + 0.08 * Math.sin(t * 6 + i)})`;
+    ctx.beginPath(); ctx.ellipse(-30 - i * 9 + Math.cos(a) * 4, Math.sin(a) * 8, 15 - i * 3, 12 - i * 2, 0, 0, TAU); ctx.fill();
+  }
+  // hooded cloak
+  const g = ctx.createLinearGradient(-34, -18, 26, 18);
+  g.addColorStop(0, '#3a2a66'); g.addColorStop(0.55, '#21173e'); g.addColorStop(1, '#0f0a1e');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(-40, 4 + bob * 0.3); ctx.quadraticCurveTo(-22, -26, 10, -19); ctx.quadraticCurveTo(30, -14, 30, 0);
+  ctx.quadraticCurveTo(30, 14, 10, 19); ctx.quadraticCurveTo(-22, 26, -40, 4 - bob * 0.3); ctx.closePath();
+  ctx.fill(); ctx.strokeStyle = '#08050f'; ctx.lineWidth = 3; ctx.stroke();
+  // ragged hem
+  ctx.strokeStyle = '#5d4699'; ctx.lineWidth = 2;
+  for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.moveTo(-32 + i * 6, -13 + i * 2); ctx.lineTo(-38 + i * 6, -6 + i * 2); ctx.stroke(); }
+  // hood face void
+  ctx.fillStyle = '#0a0614';
+  ctx.beginPath(); ctx.ellipse(16, 0, 13, 11, 0, 0, TAU); ctx.fill();
+  // glowing eyes
+  const pulse = 0.65 + 0.35 * Math.sin(t * 9 + e.id);
+  ctx.save(); ctx.shadowColor = '#9d7bff'; ctx.shadowBlur = 14 + pulse * 10; ctx.fillStyle = mixHex('#9d7bff', '#ffffff', 0.25 + pulse * 0.3);
+  ctx.beginPath(); ctx.ellipse(21, -4.5, 3.4, 2, 0.25, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(21, 4.5, 3.4, 2, -0.25, 0, TAU); ctx.fill();
+  ctx.restore();
+  // scythe
+  ctx.strokeStyle = '#6a559f'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-6, -24); ctx.lineTo(-34, -46); ctx.stroke();
+  ctx.strokeStyle = '#e3d5ff'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.arc(-30, -40, 34, Math.PI * 1.08, Math.PI * 1.72); ctx.stroke();
+  ctx.lineCap = 'butt';
+  if (b.phase >= 2) {
+    ctx.save(); ctx.rotate(-e.facing);
+    ctx.strokeStyle = `rgba(157,123,255,${0.25 + pulse * 0.3})`; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, 46 + pulse * 4, 0, TAU); ctx.stroke();
+    ctx.restore();
+  }
+};
+
+const drawSiren = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
+  const b = e.boss!;
+  const bob = Math.sin(t * 2.6 + e.id) * 4;
+  const pulse = 0.5 + 0.5 * Math.sin(t * 4.2);
+  ctx.rotate(e.facing);
+  // trailing tendrils
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 6; i++) {
+    const side = (i - 2.5) * 9;
+    const wave = Math.sin(t * 3.4 + i * 1.2) * 9;
+    ctx.strokeStyle = i % 2 ? '#8f3f78' : '#5c2a5c';
+    ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(-20, side * 0.55 + bob);
+    ctx.bezierCurveTo(-40, side * 0.7 + wave, -52, side * 0.8 - wave, -66 - i * 3, side * 0.9 + wave * 0.6);
+    ctx.stroke();
+    ctx.fillStyle = '#ffd0ee';
+    ctx.beginPath(); ctx.arc(-66 - i * 3, side * 0.9 + wave * 0.6, 2.4, 0, TAU); ctx.fill();
+  }
+  ctx.lineCap = 'butt';
+  // bell dome
+  const g = ctx.createRadialGradient(6, -8 + bob, 6, 0, bob, 48);
+  g.addColorStop(0, '#ffb9e2'); g.addColorStop(0.5, '#b04e8c'); g.addColorStop(1, '#4a1f47');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(0, bob, 40, 36, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#2b0f2a'; ctx.lineWidth = 4; ctx.stroke();
+  // sound rings
+  ctx.strokeStyle = `rgba(255,154,216,${0.35 + pulse * 0.3})`; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(18, bob, 20 + pulse * 8, -0.9, 0.9); ctx.stroke();
+  ctx.beginPath(); ctx.arc(18, bob, 34 + pulse * 10, -0.8, 0.8); ctx.stroke();
+  // open singing mouth
+  ctx.fillStyle = '#240b20';
+  ctx.beginPath(); ctx.ellipse(24, bob, 10, 8 + pulse * 3, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#ffd0ee'; ctx.lineWidth = 2.2; ctx.stroke();
+  ctx.save(); ctx.shadowColor = '#ff7ac8'; ctx.shadowBlur = 14; ctx.fillStyle = '#ffe6f6';
+  ctx.beginPath(); ctx.arc(26, bob - 2, 2.6 + pulse * 1.2, 0, TAU); ctx.fill();
+  ctx.restore();
+  // eyes
+  ctx.save(); ctx.shadowColor = '#ff7ac8'; ctx.shadowBlur = 10; ctx.fillStyle = '#fff0fa';
+  for (const s of [-1, 1]) {
+    ctx.beginPath(); ctx.ellipse(10, s * 13 + bob, 5, 2.4, s * 0.4, 0, TAU); ctx.fill();
+  }
+  ctx.restore();
+  if (b.phase >= 2) {
+    ctx.save(); ctx.rotate(-e.facing);
+    ctx.strokeStyle = `rgba(255,122,200,${0.28 + pulse * 0.28})`; ctx.lineWidth = 2; ctx.setLineDash([10, 8]);
+    ctx.beginPath(); ctx.arc(0, 0, 56 + pulse * 5, t * 0.8, t * 0.8 + TAU); ctx.stroke();
+    ctx.setLineDash([]); ctx.restore();
+  }
+};
+
+const drawWarden = (ctx: CanvasRenderingContext2D, e: Enemy, t: number) => {
+  const b = e.boss!;
+  const pulse = 0.6 + 0.4 * Math.sin(t * 5);
+  ctx.rotate(e.facing);
+  // treads
+  ctx.fillStyle = '#1b2a38'; ctx.strokeStyle = '#0a141d'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.rect(-36, -42, 56, 16); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.rect(-36, 26, 56, 16); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#33536d';
+  for (let i = 0; i < 4; i++) { ctx.fillRect(-32 + i * 13, -38, 7, 8); ctx.fillRect(-32 + i * 13, 30, 7, 8); }
+  // side cannons
+  ctx.fillStyle = '#2e4d66';
+  ctx.beginPath(); ctx.rect(6, -54, 40, 18); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.rect(6, 36, 40, 18); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#7fc4ee';
+  ctx.fillRect(38, -51, 8, 12); ctx.fillRect(38, 39, 8, 12);
+  // armored body
+  const g = ctx.createLinearGradient(-40, -30, 36, 30);
+  g.addColorStop(0, '#3e6f96'); g.addColorStop(0.55, '#23435f'); g.addColorStop(1, '#102131');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.moveTo(-30, -32); ctx.lineTo(22, -32); ctx.lineTo(36, -18); ctx.lineTo(36, 18); ctx.lineTo(22, 32); ctx.lineTo(-30, 32); ctx.lineTo(-40, 18); ctx.lineTo(-40, -18); ctx.closePath();
+  ctx.fill(); ctx.strokeStyle = '#07131e'; ctx.lineWidth = 4; ctx.stroke();
+  // armor seams
+  ctx.strokeStyle = '#6fb5e6'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-22, -28); ctx.lineTo(-22, 28); ctx.moveTo(-2, -28); ctx.lineTo(-2, 28); ctx.stroke();
+  // warning chevrons
+  ctx.fillStyle = '#ffcf5a';
+  for (const s of [-1, 1]) { ctx.beginPath(); ctx.moveTo(-34, s * 10); ctx.lineTo(-16, s * 20); ctx.lineTo(-16, s * 8); ctx.closePath(); ctx.fill(); }
+  // scanner head
+  ctx.fillStyle = '#12293b';
+  ctx.beginPath(); ctx.rect(16, -17, 28, 34); ctx.fill(); ctx.strokeStyle = '#06121c'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.save(); ctx.shadowColor = '#58c7ff'; ctx.shadowBlur = 16 + pulse * 12; ctx.fillStyle = mixHex('#58c7ff', '#ffffff', 0.25 + pulse * 0.35);
+  ctx.fillRect(27, -11, 8, 22);
+  ctx.restore();
+  // antenna
+  ctx.strokeStyle = '#8fd4ff'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(-16, -32); ctx.lineTo(-16, -50); ctx.stroke();
+  ctx.save(); ctx.shadowColor = '#58c7ff'; ctx.shadowBlur = 12; ctx.fillStyle = '#bdeeff';
+  ctx.beginPath(); ctx.arc(-16, -52, 4 + pulse * 1.5, 0, TAU); ctx.fill();
+  ctx.restore();
+  if (b.phase >= 2) {
+    ctx.save(); ctx.rotate(-e.facing);
+    ctx.strokeStyle = `rgba(88,199,255,${0.28 + pulse * 0.3})`; ctx.lineWidth = 2.5; ctx.setLineDash([14, 10]);
+    ctx.beginPath(); ctx.arc(0, 0, 68 + pulse * 4, t * 0.5, t * 0.5 + TAU); ctx.stroke();
+    ctx.setLineDash([]); ctx.restore();
+  }
+};
+
 export const drawBoss = (ctx: CanvasRenderingContext2D, game: Game, e: Enemy, time: number) => {
   const b = e.boss!;
   gamePlayerXRef = game.player.x;
@@ -932,6 +1249,9 @@ export const drawBoss = (ctx: CanvasRenderingContext2D, game: Game, e: Enemy, ti
   else if (b.id === 'stalker') drawStalker(ctx, e, time);
   else if (b.id === 'broodmother') drawBroodmother(ctx, e, time);
   else if (b.id === 'abomination') drawAbomination(ctx, e, time);
+  else if (b.id === 'reaper') drawReaper(ctx, e, time);
+  else if (b.id === 'siren') drawSiren(ctx, e, time);
+  else if (b.id === 'warden') drawWarden(ctx, e, time);
   else drawOrigin(ctx, e, time);
   ctx.restore();
 

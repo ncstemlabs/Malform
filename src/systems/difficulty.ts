@@ -1,6 +1,6 @@
 import type { EnemyKind } from '../core/types';
 import { clamp, pickColor } from '../core/utils';
-import { BOSS_KILLS, BOSS_ORDER, BOSS_SCHEDULE } from '../data/enemies';
+import { BOSS_FIRST_AT, BOSS_ORDER, BOSS_TIME_STEP, bossKillsFor } from '../data/enemies';
 import type { BossId } from '../core/types';
 
 export const DANGER_LABELS = ['BEGINNER', 'CAUTION', 'DANGEROUS', 'SEVERE', 'CRITICAL', 'NIGHTMARE', 'MAXIMUM'] as const;
@@ -33,13 +33,13 @@ const keys = (pairs: [number, number][], t: number) => {
   return pairs[pairs.length - 1][1];
 };
 
-// New survivors get a gentle opening: slow spawns, weak infected and walkers only. The curve then climbs hard and never relents.
+// The opening stays weak (slow walkers, reduced damage and health) but lively: a quick ring of walkers, steady spawns and runners after 60 seconds. The curve then climbs hard and never relents.
 const spawnIntervalKeys: [number, number][] = [
-  [0, 3.8], [30, 3.4], [60, 2.9], [100, 2.4], [150, 1.9], [210, 1.45], [270, 1.1], [330, 0.86], [420, 0.62], [600, 0.46], [720, 0.36],
+  [0, 3.0], [30, 2.7], [60, 2.5], [100, 2.2], [150, 1.85], [210, 1.45], [270, 1.1], [330, 0.86], [420, 0.62], [600, 0.46], [720, 0.36],
   [900, 0.28], [1080, 0.23], [1200, 0.19], [1500, 0.15], [1800, 0.12], [2400, 0.09],
 ];
 const maxEnemyKeys: [number, number][] = [
-  [0, 4], [30, 5], [60, 7], [100, 10], [150, 14], [210, 19], [270, 24], [330, 30], [420, 40], [600, 56], [720, 66],
+  [0, 9], [30, 9], [60, 10], [100, 12], [150, 14], [210, 19], [270, 24], [330, 30], [420, 40], [600, 56], [720, 66],
   [900, 78], [1080, 90], [1200, 102], [1500, 115], [1800, 126], [2400, 140],
 ];
 const speedKeys: [number, number][] = [
@@ -57,7 +57,7 @@ const eliteKeys: [number, number][] = [
 
 const weightTable: { t: number; w: [EnemyKind, number][] }[] = [
   { t: 0, w: [['walker', 100]] },
-  { t: 70, w: [['walker', 88], ['runner', 12]] },
+  { t: 60, w: [['walker', 88], ['runner', 12]] },
   { t: 180, w: [['walker', 68], ['runner', 24], ['spitter', 8]] },
   { t: 330, w: [['walker', 56], ['runner', 26], ['spitter', 12], ['brute', 6]] },
   { t: 450, w: [['walker', 42], ['runner', 25], ['spitter', 15], ['brute', 12], ['screamer', 6]] },
@@ -205,17 +205,13 @@ export interface BossScheduleEntry {
 }
 
 export const bossEntryAt = (index: number): BossScheduleEntry => {
-  if (index < BOSS_SCHEDULE.length) return { ...BOSS_SCHEDULE[index], kills: BOSS_KILLS[index] ?? 45 + index * 80, index };
-  const extra = index - BOSS_SCHEDULE.length;
-  const last = BOSS_SCHEDULE[BOSS_SCHEDULE.length - 1];
-  const cycle = 2 + Math.floor(extra / BOSS_ORDER.length);
-  const pos = extra % BOSS_ORDER.length;
-  const lastKills = BOSS_KILLS[BOSS_KILLS.length - 1] ?? 420;
+  const i = Math.max(0, Math.floor(index));
+  // Every boss slot gets the next boss in the roster (8 different bosses before any repeat) and a higher kill gate.
   return {
-    time: last.time + 300 * (extra + 1),
-    kills: lastKills + 100 * (extra + 1),
-    boss: BOSS_ORDER[pos],
-    cycle,
-    index,
+    time: BOSS_FIRST_AT + i * BOSS_TIME_STEP,
+    kills: bossKillsFor(i),
+    boss: BOSS_ORDER[i % BOSS_ORDER.length],
+    cycle: Math.floor(i / BOSS_ORDER.length),
+    index: i,
   };
 };

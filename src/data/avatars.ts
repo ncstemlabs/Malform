@@ -13,6 +13,16 @@ export interface AvatarDef {
   glow: string;
 }
 
+/** Player-picked colors that override the preset avatar colors. */
+export interface AvatarColors {
+  suit: string;
+  trim: string;
+  visor: string;
+  scarf: string;
+}
+
+export const AVATAR_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
 export const AVATAR_LIST: AvatarDef[] = [
   { id: 'raven', name: 'Raven-07', codename: 'DEFAULT SURVIVOR', suit: '#2c3a49', trim: '#56708a', visor: '#7de3ff', scarf: '#df7a47', glow: '#7de3ff' },
   { id: 'ember', name: 'Ember', codename: 'CRIMSON CELL', suit: '#4a2a2a', trim: '#8a4a42', visor: '#ffb15a', scarf: '#ff5e3a', glow: '#ff8a4c' },
@@ -27,3 +37,16 @@ export const AVATAR_LIST: AvatarDef[] = [
 export const AVATARS: Record<string, AvatarDef> = Object.fromEntries(AVATAR_LIST.map((a) => [a.id, a]));
 export const DEFAULT_AVATAR = 'raven';
 export const avatarOf = (id: string | undefined): AvatarDef => AVATARS[id ?? ''] ?? AVATAR_LIST[0];
+
+/** Returns the equipped avatar with any custom colors applied. Custom visor color also drives the glow. */
+export const resolveAvatar = (profile: { avatar?: string; avatarColors?: Partial<AvatarColors> | null }): AvatarDef => {
+  const base = avatarOf(profile.avatar);
+  const custom = profile.avatarColors;
+  if (!custom) return base;
+  const pick = (value: unknown, fallback: string) => (typeof value === 'string' && AVATAR_COLOR_RE.test(value) ? value.toLowerCase() : fallback);
+  const suit = pick(custom.suit, base.suit);
+  const trim = pick(custom.trim, base.trim);
+  const visor = pick(custom.visor, base.visor);
+  const scarf = pick(custom.scarf, base.scarf);
+  return { ...base, suit, trim, visor, scarf, glow: visor };
+};

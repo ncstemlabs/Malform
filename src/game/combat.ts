@@ -135,6 +135,13 @@ const startReload = (game: Game, key: 'primary' | 'secondary', silent = false): 
   const slot = run[key];
   const rt = run.guns![key];
   if (slot.reloading || slot.mag >= slot.maxMag || slot.reserve <= 0) return false;
+  // Only one gun reloads at a time: starting a reload cancels the other gun's reload.
+  const other = run[key === 'primary' ? 'secondary' : 'primary'];
+  if (other.reloading) {
+    other.reloading = false;
+    other.reloadTimer = 0;
+    other.reloadDuration = 1;
+  }
   slot.reloading = true;
   slot.reloadDuration = Math.max(0.25, rt.reloadTime * (run.overdriveTimer > 0 ? OVERDRIVE.reloadMult : 1));
   slot.reloadTimer = slot.reloadDuration;
@@ -274,6 +281,8 @@ const fireOneShot = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, t
 const handleGun = (game: Game, key: 'primary' | 'secondary', rt: GunRuntime, target: Enemy | null, angle: number, allowTrigger: boolean, dt: number) => {
   const run = game.run!;
   const slot = run[key];
+  // Reloading locks the trigger: no gun fires while a gun is reloading. Switching slots cancels the reload.
+  if (run.primary.reloading || run.secondary.reloading) return;
   const shotCost = 1 + Math.max(0, rt.projectiles - (rt.def.projectiles ?? 1));
   // Burst continuation
   if (slot.burstLeft > 0) {
@@ -334,8 +343,8 @@ export const updateWeapons = (game: Game, dt: number) => {
     slot.muzzleFlash = Math.max(0, slot.muzzleFlash - dt * 16);
     slot.spinUp = Math.max(0, slot.spinUp - dt * (key === 'primary' && slot.burstLeft > 0 ? 0.4 : 1.8));
     tickReload(game, key, dt);
-    // Auto reload when empty and not already reloading
-    if (slot.mag <= 0 && slot.burstLeft === 0 && !slot.reloading && slot.reserve > 0) startReload(game, key);
+    // Auto reload when the selected gun is empty. Stocks do not reload in the background.
+    if (slot.mag <= 0 && slot.burstLeft === 0 && !slot.reloading && slot.reserve > 0 && key === run.currentGun) startReload(game, key);
   }
   // melee timers
   const m = run.melee;
@@ -366,7 +375,7 @@ export const updateWeapons = (game: Game, dt: number) => {
     const otherNeeds = !run[other].reloading && run[other].mag < run[other].maxMag && run[other].reserve > 0;
     if (startReload(game, cur)) {
       run.reloadQueue = otherNeeds ? other : null;
-    } else if (otherNeeds) {
+    } else if (otherNeeds && !run[cur].reloading) {
       run.reloadQueue = null;
       startReload(game, other);
     }
@@ -448,11 +457,10 @@ export const updateWeapons = (game: Game, dt: number) => {
     // Primary minigun-like spin-up visual feedback
     if (primaryRt.id === 'minigun' && run.primary.recoil > 0.15) run.primary.spinUp = Math.min(1, run.primary.spinUp + dt * 4);
 
-    // Secondary only covers reloads, empty magazines and close threats while the primary is selected.
+    // Sidearm only covers when the primary is completely out of ammo. It never fires during a reload.
     const secTarget = findNearestTarget(game, secondaryRt.range);
-    const primaryUnavailable = run.primary.reloading || run.primary.mag <= 0 || (run.primary.mag + run.primary.reserve <= 0);
-    const secClose = secTarget && dist(p.x, p.y, secTarget.x, secTarget.y) - secTarget.radius < 205;
-    if (secTarget && (primaryUnavailable || secClose)) {
+    const primaryDry = run.primary.mag <= 0 && run.primary.reserve <= 0;
+    if (secTarget && primaryDry) {
       handleGun(game, 'secondary', secondaryRt, secTarget, Math.atan2(secTarget.y - p.y, secTarget.x - p.x), true, dt);
       run.primary.spinUp = Math.max(0, run.primary.spinUp - dt * 3);
       if (run.secondary.recoil > 0.5) p.firingSecondary = true;
@@ -490,7 +498,10 @@ export const selectSlot = (game: Game, slot: SlotKey, announce = true) => {
   const run = game.run;
   if (!run) return;
   if (!run.selectSlot(slot)) return;
+  // Switching weapons mid-reload cancels the reload (and the reload queue).
+  const cancelled = run.cancelReloads();
   game.audio.play('click');
+  if (cancelled) game.addFloat(game.player.x, game.player.y - 68, 'RELOAD CANCELLED', '#ffcf8a', 12);
   if (!announce) return;
   const def = WEAPONS[run[slot].weaponId];
   if (!def) return;
@@ -819,7 +830,11 @@ export const damageEnemy = (game: Game, e: Enemy, amount: number, opts: DamageOp
     game.spawnCrosshairFx(hx, hy);
     if (!e.boss) game.addShake(1.3);
   } else if (!opts.quiet) {
-    game.addFloat(floatX, e.y + headOffset, `${Math.round(dmg)}`, opts.source === 'burn' || opts.source === 'bleed' ? '#ff9a5c' : opts.source === 'shock' || opts.source === 'chain' ? '#8fe9ff' : '#f1f5f8', 14.5, false);
+    const dmgColor = opts.source === 'burn' || opts.source === 'bleed' ? '#ff9a5c'
+      : opts.source === 'shock' || opts.source === 'chain' ? '#8fe9ff'
+      : opts.source === 'explosion' || opts.source === 'grenade' || opts.source === 'mine' || opts.source === 'nova' || opts.source === 'phoenix' ? '#ffb45e'
+      : '#f1f5f8';
+    game.addFloat(floatX, e.y + headOffset, `${Math.round(dmg)}`, dmgColor, 14.5, false);
     game.audio.play('hit', clamp(dmg / 50, 0.5, 1.4));
   } else if (Math.random() < 0.3) {
     game.addFloat(floatX, e.y + headOffset, `${Math.round(dmg)}`, opts.source === 'burn' ? '#ff9a5c' : '#ff7a7a', 11, false);
@@ -973,6 +988,8 @@ export const updateProjectiles = (game: Game, dt: number) => {
   const colliders = game.world.colliders;
   const p = game.player;
   const next: PlayerProjectile[] = [];
+  // Enemy projectiles shot down by player fire this tick.
+  const downed = new Set<EnemyProjectile>();
   for (const proj of game.projectiles) {
     proj.life -= dt;
     if (proj.life <= 0) continue;
@@ -1002,6 +1019,24 @@ export const updateProjectiles = (game: Game, dt: number) => {
       game.audio.play('hit', 0.5);
       continue;
     }
+    // Shoot down enemy projectiles in flight. A hit destroys the enemy shot; piercing rounds keep going.
+    let intercepted = false;
+    for (const q of game.enemyProjectiles) {
+      if (downed.has(q)) continue;
+      if (!segmentCircleHit(proj.prevX, proj.prevY, proj.x, proj.y, q.x, q.y, q.radius + proj.radius + 3)) continue;
+      downed.add(q);
+      game.spawnBurst(q.x, q.y, 8, q.color, 200, 0.35, 'spark');
+      game.spawnBurst(q.x, q.y, 4, '#e9fbff', 140, 0.3, 'spark');
+      game.addFloat(q.x, q.y - 14, 'SHOT DOWN', '#9feaff', 10);
+      game.audio.play('hit', 0.55);
+      if (proj.explodeFrac > 0 && proj.explodeRadius > 0) {
+        explodeAt(game, q.x, q.y, proj.explodeRadius, proj.damage * proj.explodeFrac, { source: 'explosion', color: proj.color, shake: 1.5, intensity: 0.45 });
+      }
+      if (proj.pierceLeft > 0) proj.pierceLeft--;
+      else intercepted = true;
+      break;
+    }
+    if (intercepted) continue;
     // enemy collisions along the segment
     const enemies = game.enemies;
     for (let i = 0; i < enemies.length && !removed; i++) {
@@ -1043,6 +1078,7 @@ export const updateProjectiles = (game: Game, dt: number) => {
   // Enemy projectiles
   const nextEnemy: EnemyProjectile[] = [];
   for (const q of game.enemyProjectiles) {
+    if (downed.has(q)) continue;
     q.life -= dt;
     if (q.life <= 0) continue;
     q.x += q.vx * dt;

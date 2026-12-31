@@ -148,7 +148,7 @@ export const WEAPON_LIST: WeaponDef[] = [
   // ───────────── SECONDARIES ─────────────
   W({
     id: 'backup_handgun', name: 'P17 Backup', codename: 'P17 SIDEARM', slot: 'secondary', rarity: 'starter', price: 0, icon: 'pistol',
-    tagline: 'Backup handgun.', description: 'A heavy little sidearm. Covers you while the primary reloads or when threats get close.',
+    tagline: 'Backup handgun.', description: 'A heavy little sidearm. Backs you up when the primary runs dry or when threats get close. It cannot fire while a gun is reloading.',
     damage: 33, fireRate: 2.5, mag: 7, reserve: 42, reloadTime: 1.5, range: 450, projectileSpeed: 1150, spread: 2.2,
     projectiles: 1, knockback: 80, sound: 'pistol_heavy', color: '#ffc98a', projectileKind: 'bullet',
   }),
@@ -401,6 +401,8 @@ export interface CombatStats {
   moveSpeedMult: number;
   maxHealthBonus: number;
   healingMult: number;
+  /** Multiplier on passive out-of-combat health regeneration speed. */
+  regenMult: number;
   magMult: number;
   reserveMult: number;
   adrenalineMove: number;
@@ -446,6 +448,7 @@ export const createBaseStats = (): CombatStats => ({
   moveSpeedMult: 1,
   maxHealthBonus: 0,
   healingMult: 1,
+  regenMult: 1,
   magMult: 1, // 1 + bonuses
   reserveMult: 1, // 1 + bonuses
   adrenalineMove: 0,

@@ -3,6 +3,7 @@ import type { Enemy, Pickup, PickupKind } from './entities';
 import type { Game } from './Game';
 import { CHARM_POINTS } from './run';
 import { pointBlocked } from '../core/collision';
+import { HARDCORE_MULT } from '../systems/difficulty';
 
 // Cached glow / body gradients: creating fresh gradients for hundreds of pickups each frame is expensive.
 const gradCache: WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>> = new WeakMap();
@@ -57,6 +58,10 @@ export const DROP_CONFIG = {
 
 const charmValueOf = (kind: PickupKind) => (kind === 'charm_green' ? CHARM_POINTS.green : kind === 'charm_red' ? CHARM_POINTS.red : CHARM_POINTS.gold);
 
+/** Rolls a coin payout for an infected. Hardcore runs pay more, matching HARDCORE_MULT.coin. */
+const rollCoinPayout = (game: Game, min: number, max: number) =>
+  Math.round(randInt(min, max) * (game.run?.hardcore ? HARDCORE_MULT.coin : 1));
+
 export const spawnPickupAt = (game: Game, kind: PickupKind, x: number, y: number, value: number, scatter = true, lifeOverride?: number) => {
   const lifetime = lifeOverride ?? (kind === 'coin' ? DROP_CONFIG.coinLife : kind === 'head' ? DROP_CONFIG.headLife : kind.startsWith('charm') ? DROP_CONFIG.charmLife : DROP_CONFIG.supplyLife);
   const a = rand(0, TAU);
@@ -89,8 +94,9 @@ export const spawnDrops = (game: Game, e: Enemy, headshot: boolean) => {
   const toward = Math.atan2(p.y - e.y, p.x - e.x);
 
   // Coins (always dropped)
-  const totalCoins = randInt(e.coinMin, e.coinMax);
-  const parts = clamp(Math.round(totalCoins / randInt(3, 5)), 1, 5);
+  const totalCoins = rollCoinPayout(game, e.coinMin, e.coinMax);
+  // Split the payout into small coins (about 2-3 coins each) so kills spray a visible coin shower.
+  const parts = clamp(Math.round(totalCoins / 2.5), 1, 6);
   let remaining = totalCoins;
   for (let i = 0; i < parts; i++) {
     const val = i === parts - 1 ? remaining : Math.max(1, Math.round(totalCoins / parts));
@@ -139,8 +145,8 @@ export const spawnBossRewards = (game: Game, e: Enemy) => {
     pk.vx = Math.cos(a) * 130; pk.vy = Math.sin(a) * 130;
   }
   // Coin burst
-  const totalCoins = randInt(e.coinMin, e.coinMax);
-  const coins = 8;
+  const totalCoins = rollCoinPayout(game, e.coinMin, e.coinMax);
+  const coins = 10;
   let remaining = totalCoins;
   for (let i = 0; i < coins; i++) {
     const val = i === coins - 1 ? remaining : Math.round(totalCoins / coins) + randInt(-8, 8);

@@ -24,16 +24,22 @@ export interface RarityModifiers {
   luckyCoin: number;
   fortuneEye: number;
   goldenTicket: number;
+  /** Rarity luck from run upgrade cards (Rarity Radar): raises every rarer tier. */
+  rarityLuck: number;
+  /** Extra mythic luck from run upgrade cards (Mythic Spark): raises legendary and mythic most. */
+  mythicLuck: number;
 }
 
 export const rarityWeights = (mods: RarityModifiers): Record<Rarity, number> => {
+  const luck = mods.rarityLuck ?? 0;
+  const myth = mods.mythicLuck ?? 0;
   const w: Record<Rarity, number> = {
     common: RARITIES.common.weight,
     uncommon: RARITIES.uncommon.weight,
-    rare: RARITIES.rare.weight * (1 + 0.35 * mods.luckyCoin),
-    epic: RARITIES.epic.weight * (1 + 0.55 * mods.fortuneEye),
-    legendary: RARITIES.legendary.weight * (1 + 0.85 * mods.goldenTicket),
-    mythic: RARITIES.mythic.weight * (1 + 0.15 * mods.goldenTicket),
+    rare: RARITIES.rare.weight * (1 + 0.35 * mods.luckyCoin + 0.8 * luck + 0.2 * myth),
+    epic: RARITIES.epic.weight * (1 + 0.55 * mods.fortuneEye + 1.0 * luck + 0.3 * myth),
+    legendary: RARITIES.legendary.weight * (1 + 0.85 * mods.goldenTicket + 1.2 * luck + 0.5 * myth),
+    mythic: RARITIES.mythic.weight * (1 + 0.15 * mods.goldenTicket + 1.4 * luck + 0.7 * myth),
   };
   const sum = RARITY_ORDER.reduce((a, r) => a + w[r], 0);
   for (const r of RARITY_ORDER) w[r] /= sum;
@@ -270,6 +276,19 @@ export const UPGRADES: UpgradeDef[] = [
     scanner: (s, v) => `A 45 HP Medkit charge heals ${Math.round(45 * s.healingMult)} → ${Math.round(45 * (s.healingMult + v))} HP · health pickups and passive regeneration scale too`,
   },
   {
+    id: 'rapid_recovery', name: 'Rapid Recovery', category: 'PLAYER', icon: 'heart', maxStacks: 3,
+    description: 'Your out-of-combat regeneration heals faster after 5 seconds without damage.',
+    tiers: {
+      common: { v: 0.3, effect: '+30% regeneration speed' },
+      uncommon: { v: 0.45, effect: '+45% regeneration speed' },
+      rare: { v: 0.65, effect: '+65% regeneration speed' },
+      epic: { v: 0.9, effect: '+90% regeneration speed' },
+    },
+    apply: (s, v) => { s.regenMult += v; },
+    preview: (s, v) => `Passive regeneration ${Math.round(s.regenMult * 100)}% → ${Math.round((s.regenMult + v) * 100)}% speed`,
+    scanner: (s, v) => `Regeneration ${(2 * s.healingMult * s.regenMult).toFixed(1)}%/s → ${(2 * s.healingMult * (s.regenMult + v)).toFixed(1)}%/s after 5s without damage`,
+  },
+  {
     id: 'split_shot', name: 'Split Shot', category: 'COMBAT', icon: 'split', maxStacks: 3,
     description: 'Fire additional projectiles with every shot. Each extra projectile consumes 1 extra round from the magazine.',
     tiers: {
@@ -363,7 +382,7 @@ export const UPGRADES: UpgradeDef[] = [
     },
     apply: (s, v) => { s.bossDamageMult += v; },
     preview: (s, v) => `Elite / boss damage bonus +${Math.round((s.bossDamageMult - 1) * 100)}% → +${Math.round((s.bossDamageMult - 1 + v) * 100)}%`,
-    scanner: () => `Applies to Elites, all five bosses and Broodmother eggs`,
+    scanner: () => `Applies to Elites, all eight bosses and Broodmother eggs`,
   },
   {
     id: 'charm_hunter', name: 'Charm Resonance', category: 'SPECIAL', icon: 'charm', maxStacks: 3,
@@ -438,8 +457,9 @@ export const UPGRADES: UpgradeDef[] = [
   // ───────────── NEW: PICKUP, DROP & ULTIMATE UPGRADES ─────────────
   {
     id: 'coin_magnet', name: 'Coin Magnet', category: 'SPECIAL', icon: 'coin', maxStacks: 4,
-    description: 'Coins are pulled toward you from much farther away.',
+    description: 'Coins are pulled toward you from farther away.',
     tiers: {
+      common: { v: 0.2, effect: '+20% coin pickup radius' },
       uncommon: { v: 0.35, effect: '+35% coin pickup radius' },
       rare: { v: 0.55, effect: '+55% coin pickup radius' },
       epic: { v: 0.8, effect: '+80% coin pickup radius' },
@@ -450,8 +470,9 @@ export const UPGRADES: UpgradeDef[] = [
   },
   {
     id: 'charm_magnet', name: 'Charm Magnet', category: 'SPECIAL', icon: 'charm', maxStacks: 4,
-    description: 'Charms are pulled toward you from much farther away.',
+    description: 'Charms are pulled toward you from farther away.',
     tiers: {
+      common: { v: 0.2, effect: '+20% charm pickup radius' },
       uncommon: { v: 0.35, effect: '+35% charm pickup radius' },
       rare: { v: 0.55, effect: '+55% charm pickup radius' },
       epic: { v: 0.8, effect: '+80% charm pickup radius' },
@@ -520,6 +541,33 @@ export const UPGRADES: UpgradeDef[] = [
     apply: (s, v) => { s.damageReduction = Math.min(0.6, s.damageReduction + v); },
     preview: (s, v) => `Damage taken ${Math.round(s.damageReduction * 100)}% → ${Math.round(Math.min(0.6, s.damageReduction + v) * 100)}% reduced`,
     scanner: () => `Stacks with permanent Plated Weave ranks from the shop.`,
+  },
+  {
+    id: 'rarity_radar', name: 'Rarity Radar', category: 'SPECIAL', icon: 'sparkle', maxStacks: 3,
+    description: 'Upgrade cards lean toward rarer tiers. Each stack adds more luck for the rest of the run.',
+    tiers: {
+      common: { v: 0.1, effect: '+10% rarer card luck' },
+      uncommon: { v: 0.16, effect: '+16% rarer card luck' },
+      rare: { v: 0.24, effect: '+24% rarer card luck' },
+      epic: { v: 0.34, effect: '+34% rarer card luck' },
+      legendary: { v: 0.48, effect: '+48% rarer card luck' },
+    },
+    apply: () => {},
+    preview: (_s, v) => `Card odds: rare +${Math.round(v * 80)}% · epic +${Math.round(v * 100)}% · legendary +${Math.round(v * 120)}% · mythic +${Math.round(v * 140)}%`,
+    scanner: () => `Rarity luck raises the chance that future level-up cards roll rare, epic, legendary or mythic. It stacks with shop relics and Mythic Spark.`,
+  },
+  {
+    id: 'mythic_spark', name: 'Mythic Spark', category: 'SPECIAL', icon: 'crown', maxStacks: 2,
+    description: 'A strong luck boost for legendary and mythic upgrade cards.',
+    tiers: {
+      uncommon: { v: 0.18, effect: '+18% mythic card luck' },
+      rare: { v: 0.28, effect: '+28% mythic card luck' },
+      epic: { v: 0.4, effect: '+40% mythic card luck' },
+      legendary: { v: 0.55, effect: '+55% mythic card luck' },
+    },
+    apply: () => {},
+    preview: (_s, v) => `Card odds: legendary +${Math.round(v * 50)}% · mythic +${Math.round(v * 70)}%`,
+    scanner: () => `Adds mythic luck for future level-up cards. Legendary and mythic cards gain the most. Pairs with Rarity Radar.`,
   },
 ];
 

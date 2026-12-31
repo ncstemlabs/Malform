@@ -87,13 +87,15 @@ export const REGEN_DELAY = 5;
 export const REGEN_RATE = 0.02;
 
 export const CHARM_POINTS = { green: 1, red: 2, gold: 4 } as const;
-/** Upgrade bar goal climbs steeply: 4, 9, 17, 30, 48, 71, 100, 136 ... */
-export const charmGoalForLevel = (level: number) => 4 + level * 4 + Math.floor(level * level * 1.2) + Math.floor(level * level * level * 0.04);
+/** Upgrade bar goal climbs steeply but starts easy: 3, 6, 11, 19, 31, 46, 64, 87, 114 ... The first upgrade arrives after 3 green charms. */
+export const charmGoalForLevel = (level: number) => 3 + level * 2 + Math.floor(level * level * 1.1) + Math.floor(level * level * level * 0.05);
 
 export const createModifiers = (): RunModifiers => ({
   luckyCoin: 0,
   fortuneEye: 0,
   goldenTicket: 0,
+  rarityLuck: 0,
+  mythicLuck: 0,
   secondChances: 0,
   collectorLens: 0,
   scanner: false,
@@ -109,6 +111,8 @@ export class RunState {
   globals: GlobalBonuses;
   elapsed = 0;
   kills = 0;
+  /** True once the first kill of the run has paid its opening coin bonus. */
+  firstKillRewarded = false;
   headshots = 0;
   bossKills: BossId[] = [];
   coinsEarned = 0;
@@ -170,6 +174,8 @@ export class RunState {
   currentGun: 'primary' | 'secondary' = 'primary';
   lastFiredGun: 'primary' | 'secondary' = 'primary';
   reloadQueue: 'primary' | 'secondary' | null = null;
+  /** Coin-bought upgrade rerolls in this run. Drives the exponential reroll price. */
+  rerollBuys = 0;
   constructor(profile: Profile, mode: 'normal' | 'tutorial') {
     this.profile = profile;
     this.mode = mode;
@@ -235,12 +241,21 @@ export class RunState {
       s.damageMult *= 1 + 0.10 * this.modifiers.weaponTuning;
       s.fireRateMult *= 1 + 0.04 * this.modifiers.weaponTuning;
     }
-    // Unique boss boons: each boss grants a different permanent (run-only) bonus.
-    if (this.modifiers.bossBoons.includes('colossus')) s.maxHealthBonus += 20;
-    if (this.modifiers.bossBoons.includes('stalker')) s.moveSpeedMult *= 1.05;
-    if (this.modifiers.bossBoons.includes('broodmother')) s.charmValueMult *= 1.1;
-    if (this.modifiers.bossBoons.includes('abomination')) s.damageMult *= 1.06;
-    if (this.modifiers.bossBoons.includes('origin')) s.headshotChance += 0.04;
+    // Unique boss boons: each boss grants a different permanent (run-only) bonus. Keep these values equal to the boon text in BOSS_DEFS.
+    if (this.modifiers.bossBoons.includes('colossus')) s.maxHealthBonus += 30;
+    if (this.modifiers.bossBoons.includes('stalker')) s.moveSpeedMult *= 1.06;
+    if (this.modifiers.bossBoons.includes('broodmother')) s.charmValueMult *= 1.15;
+    if (this.modifiers.bossBoons.includes('abomination')) {
+      s.damageMult *= 1.06;
+      s.fireRateMult *= 1.08;
+    }
+    if (this.modifiers.bossBoons.includes('reaper')) s.fireRateMult *= 1.10;
+    if (this.modifiers.bossBoons.includes('siren')) {
+      s.coinRadiusMult *= 1.25;
+      s.charmRadiusMult *= 1.25;
+    }
+    if (this.modifiers.bossBoons.includes('warden')) s.damageReduction += 0.08;
+    if (this.modifiers.bossBoons.includes('origin')) s.headshotChance += 0.05;
     s.headshotChance = clamp(s.headshotChance, 0, MAX_HEADSHOT_CHANCE);
     this.stats = s;
     this.headshotChanceBase = baseHeadshotChance(this.profile);
@@ -347,6 +362,25 @@ export class RunState {
     return this.activeSlot;
   }
 
+  /** Cancels any reload in progress (both guns) and clears the reload queue. Returns true when something was cancelled. */
+  cancelReloads(): boolean {
+    let cancelled = false;
+    for (const key of ['primary', 'secondary'] as const) {
+      const slot = this[key];
+      if (slot.reloading) {
+        slot.reloading = false;
+        slot.reloadTimer = 0;
+        slot.reloadDuration = 1;
+        cancelled = true;
+      }
+    }
+    if (this.reloadQueue) {
+      this.reloadQueue = null;
+      cancelled = true;
+    }
+    return cancelled;
+  }
+
   /** Picks one of the four equipment slots directly (1–4 keys, mouse wheel, slot chips). Returns true when the active trigger changed. */
   selectSlot(slot: SlotKey): boolean {
     if (slot === 'primary' || slot === 'secondary') {
@@ -404,6 +438,9 @@ export class RunState {
     if (!def) return;
     this.upgradeHistory.push({ id: card.defId, rarity: card.rarity, value: card.value });
     this.stacks[card.defId] = (this.stacks[card.defId] ?? 0) + 1;
+    // Luck cards change the rarity odds for all future level-up rolls in this run.
+    if (card.defId === 'rarity_radar') this.modifiers.rarityLuck += card.value;
+    else if (card.defId === 'mythic_spark') this.modifiers.mythicLuck += card.value;
     const existing = this.upgradeList.find((u) => u.id === card.defId);
     if (existing) existing.count += 1;
     else {
