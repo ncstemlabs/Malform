@@ -1,5 +1,6 @@
 import type { BossId, SlotKey } from './types';
 import { WEAPONS, STARTER_WEAPONS, normalizePhase } from '../data/weapons';
+import { inflateCoins } from '../data/economy';
 import { CHARMS, DEFAULT_CHARM, STARTER_CHARMS } from '../data/charms';
 import { STARTER_ULTIMATES } from '../data/ultimates';
 import { DEFAULT_AVATAR, AVATARS } from '../data/avatars';
@@ -199,7 +200,8 @@ export const clearProfile = () => {
   }
 };
 
-export const trainingCost = (rank: number) => Math.round(660 * Math.pow(1.6, Math.max(0, rank)) / 100) * 100;
+// 1.3.2 price inflation: marksman training ranks rise with every other shop price.
+export const trainingCost = (rank: number) => inflateCoins(Math.round(660 * Math.pow(1.6, Math.max(0, rank)) / 100) * 100);
 export const weaponPhase = (p: Profile, id: string) => normalizePhase(p.weaponPhases?.[id] ?? 1);
 export const baseHeadshotChance = (p: Profile) =>
   Math.min(MAX_HEADSHOT_CHANCE, BASE_HEADSHOT_CHANCE + p.headshotTraining * TRAINING_STEP);

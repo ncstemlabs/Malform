@@ -1,6 +1,7 @@
 import { clamp, escapeHtml, formatTime } from '../core/utils';
 import {
-  SLOT_LABELS, WEAPON_LIST, WEAPONS, weaponRarityColor, createBaseStats, phaseMult, phaseLabel, requirementText, WEAPON_PHASE_MAX,
+  SLOT_LABELS, WEAPON_LIST, WEAPONS, weaponRarityColor, createBaseStats, phaseMult, phaseLabel, requirementProgressText, WEAPON_PHASE_MAX,
+  sortWeaponsByRarity, dependentWeapons, phaseUpgradeCost,
 } from '../data/weapons';
 import type { WeaponDef } from '../data/weapons';
 import { RARITIES, rarityWeights } from '../data/upgrades';
@@ -42,7 +43,7 @@ const WEATHER_ICON: Record<string, string> = {
 
 const fmt = (n: number) => Math.round(n).toLocaleString('en-US');
 
-type BriefKind = 'controls' | 'bestiary' | 'powerups';
+type BriefKind = 'controls' | 'bestiary' | 'powerups' | 'economy' | 'research';
 interface TourSpot {
   id: string;
   title: string;
@@ -67,8 +68,8 @@ const TOUR_SPOTS: TourSpot[] = [
   },
   {
     id: 'topright', title: 'TIME · LOOT · SHOP', selector: '.hud-tr', prefer: 'below',
-    text: 'Survival time, coins, zombie heads, kills and the next boss. A boss arrives when its timer OR its kill count is reached. SHOP (B) spends coins mid-run: supplies, ultimates, avatars, global upgrades and training. ESC pauses.',
-    textTouch: 'Survival time, coins, zombie heads, kills and the next boss. A boss arrives when its timer OR its kill count is reached. Tap SHOP to spend coins mid-run: supplies, ultimates, avatars, global upgrades and training. Tap PAUSE to pause.',
+    text: 'Survival time, coins, zombie heads, kills and the next boss. A boss arrives when its timer OR its kill count is reached. SHOP (B) spends coins mid-run: supplies, relics, ultimates, global upgrades and training. ESC pauses.',
+    textTouch: 'Survival time, coins, zombie heads, kills and the next boss. A boss arrives when its timer OR its kill count is reached. Tap SHOP to spend coins mid-run: supplies, relics, ultimates, global upgrades and training. Tap PAUSE to pause.',
   },
   {
     id: 'killstreak', title: 'KILLSTREAK', selector: '#killstreak', prefer: 'right',
@@ -108,6 +109,42 @@ const POWERUPS: { kind: PickupKind; title: string; badge: string; text: string; 
   { kind: 'charm_gold', title: 'GOLDEN CHARM', badge: 'CHARM', ac: '#7a5416', gl: '#ffd45a', text: 'Adds 4 charm points and +2.2 ultimate charge. Elites, Elite Hunters and every boss drop them.' },
   { kind: 'head', title: 'ZOMBIE HEAD', badge: 'RESEARCH', ac: '#3c6e2c', gl: '#a8ff7a', text: 'Research currency. The Research Scientist in the shop trades heads for weapon phases. Elites, Hunters and bosses carry far more heads.' },
 ];
+
+/** Compact stat cells shown on every weapon card in the shop and loadout (scaled by the weapon's phase). */
+const weaponStatCells = (def: WeaponDef, phase = 1): { label: string; value: string }[] => {
+  const pm = phaseMult(phase);
+  if (def.slot === 'primary' || def.slot === 'secondary') {
+    const projectiles = def.projectiles ?? 1;
+    return [
+      { label: 'DMG', value: `${Math.round(def.damage * pm.damage)}${projectiles > 1 ? `×${projectiles}` : ''}` },
+      { label: 'RATE', value: `${(def.fireRate * pm.fireRate).toFixed(1)}/s${def.burst ? ` · ${def.burst}-RD` : ''}` },
+      { label: 'MAG', value: `${Math.max(1, Math.round((def.mag ?? 0) * pm.mag))}` },
+      { label: 'RESERVE', value: `${Math.max(0, Math.round((def.reserve ?? 0) * pm.reserve))}` },
+      { label: 'RANGE', value: `${Math.round(def.range)}` },
+      { label: 'RELOAD', value: `${((def.reloadTime ?? 0) * pm.reload).toFixed(2)}s` },
+    ];
+  }
+  if (def.slot === 'melee') {
+    return [
+      { label: 'DMG', value: `${Math.round(def.damage * pm.damage)}` },
+      { label: 'REACH', value: `${def.reach ?? 90}` },
+      { label: 'ARC', value: `${def.arc ?? 110}°` },
+      { label: 'SWING', value: `${((def.cooldown ?? 0.5) * pm.reload).toFixed(2)}s` },
+      { label: 'SWINGS', value: `${(def.charges ?? 8) + pm.chargeBonus}` },
+      { label: 'RECHARGE', value: `${def.chargeRegen ?? 3.4}s` },
+    ];
+  }
+  const power = Math.round(def.damage * pm.damage);
+  return [
+    { label: def.utilityKind === 'medkit' ? 'HEAL' : 'POWER', value: def.utilityKind === 'medkit' ? `${power} HP` : `${power}` },
+    { label: 'CHARGES', value: `${(def.charges ?? 2) + pm.chargeBonus}` },
+    { label: 'RANGE', value: def.range ? `${def.range}` : 'SELF' },
+    { label: 'DELAY', value: `${(def.useCooldown ?? 1).toFixed(1)}s` },
+  ];
+};
+
+const weaponStatsHtml = (def: WeaponDef, phase = 1): string =>
+  `<div class="w-stats">${weaponStatCells(def, phase).map((c) => `<span><small>${c.label}</small><b>${escapeHtml(c.value)}</b></span>`).join('')}</div>`;
 
 const statBars = (def: WeaponDef, phase = 1): { label: string; pct: number; value: string }[] => {
   const pm = phaseMult(phase);
@@ -333,7 +370,7 @@ export class UI {
             <div><span>ELIMINATIONS</span><b>${fmt(st.totalKills)}</b></div>
             <div><span>BOSSES SLAIN</span><b>${fmt(st.bossesDefeated)}</b></div>
           </div>
-          <div class="title-ver">BUILD 1.3.1 <i></i> KEYBOARD · MOUSE · TOUCH <i></i> ${this.game.touch?.isTouchDevice ? 'TOUCH CONTROLS READY' : 'LOCAL PROFILE SAVED'}</div>
+          <div class="title-ver">BUILD 1.3.2 <i></i> KEYBOARD · MOUSE · TOUCH <i></i> ${this.game.touch?.isTouchDevice ? 'TOUCH CONTROLS READY' : 'LOCAL PROFILE SAVED'}</div>
         </div>
       </div>`,
       'title',
@@ -358,7 +395,7 @@ export class UI {
             <div class="brand-sub"><b>THE FALLEN CITY</b><i></i>WORLD 01</div>
             <p class="brand-tag">You are the last survivor. Kill as many infected as you can to save humanity.</p>
           </div>
-          ${newSurvivor ? `<div class="menu-newbie"><i>${icon('info')}</i><span><b>NEW SURVIVOR</b> — THE TUTORIAL IS OPTIONAL. IT EXPLAINS CONTROLS, INFECTED, POWERUPS, EVERY HUD PANEL, KILLSTREAKS AND ULTIMATES.</span></div>` : ''}
+          ${newSurvivor ? `<div class="menu-newbie"><i>${icon('info')}</i><span><b>NEW SURVIVOR</b> — THE TUTORIAL IS OPTIONAL. IT EXPLAINS CONTROLS, INFECTED, POWERUPS, THE SHOP, THE RESEARCH SCIENTIST, WEAPON PHASES, EVERY HUD PANEL, KILLSTREAKS AND ULTIMATES.</span></div>` : ''}
           <nav class="menu-nav">
             <button class="menu-btn primary" type="button" data-action="play">
               <span class="mb-ico">${icon('play')}</span>
@@ -389,7 +426,7 @@ export class UI {
             <div class="menu-chip"><i>${icon('weatherStorm')}</i><div><b>LIVING WEATHER</b><span>Rain-slick streets, lightning storms, rolling fog and overcast nights.</span></div></div>
             <div class="menu-chip"><i>${icon('skull')}</i><div><b>FIVE UNIQUE BOSSES</b><span>Colossus, Stalker, Broodmother, Abomination and The Origin.</span></div></div>
           </div>
-          <div class="menu-version">MALFORM <i></i> BUILD 1.3.1 <i></i> LOCAL PROFILE SAVED</div>
+          <div class="menu-version">MALFORM <i></i> BUILD 1.3.2 <i></i> LOCAL PROFILE SAVED</div>
         </div>
       </div>`,
       'menu',
@@ -426,7 +463,7 @@ export class UI {
       this.setOverlay(this.avatarLoadoutHtml(p, tabsHtml), 'loadout');
       return;
     }
-    const list = WEAPON_LIST.filter((w) => w.slot === tab && !w.tutorialOnly);
+    const list = sortWeaponsByRarity(WEAPON_LIST.filter((w) => w.slot === tab && !w.tutorialOnly));
     const selectedId = p.loadout[tab];
     const selected = WEAPONS[selectedId] ?? list[0];
     const selectedOwned = p.unlockedWeapons.includes(selected.id);
@@ -445,7 +482,8 @@ export class UI {
         <div class="ld-card-name">${escapeHtml(w.name)}</div>
         <div class="ld-card-code">${escapeHtml(w.codename)}</div>
         <p class="ld-card-tag">${escapeHtml(w.tagline)}</p>
-        ${!owned && w.requires ? `<div class="ld-card-req">${icon('lock')} ${escapeHtml(requirementText(w))}</div>` : ''}
+        ${weaponStatsHtml(w, phase)}
+        ${!owned && w.requires ? `<div class="ld-card-req">${icon('lock')} ${escapeHtml(requirementProgressText(w, p.unlockedWeapons, p.weaponPhases ?? {}))}</div>` : ''}
         ${owned
           ? `<button class="btn sm ${isEq ? 'ghost' : 'primary'}" type="button" data-action="equip" data-slot="${tab}" data-id="${w.id}" ${isEq ? 'disabled' : ''}>${isEq ? 'EQUIPPED' : 'EQUIP'}</button>`
           : `<button class="btn sm ghost" type="button" data-action="goto-shop" data-cat="${tab}">${icon('shop')} UNLOCK IN SHOP</button>`}
@@ -479,7 +517,7 @@ export class UI {
           <main class="ld-list-wrap">
             <div class="ld-list-head"><h3>${SLOT_LABELS[tab]} EQUIPMENT</h3><span>${p.unlockedWeapons.filter((id) => WEAPONS[id]?.slot === tab).length} / ${list.length} OWNED</span></div>
             <div class="ld-grid">${cardsHtml}</div>
-            <div class="ld-tip"><i>${icon('info')}</i> Loadout changes apply to your next deployment. During a run, weapons bought in the Shop are equipped immediately.</div>
+            <div class="ld-tip"><i>${icon('info')}</i> Cards run from low to high rarity and show each weapon's stats. Locked cards list the weapon and phase they need. Loadout changes apply to your next deployment; weapons bought mid-run are equipped at once.</div>
           </main>
         </div>
       </div>`,
@@ -631,11 +669,11 @@ export class UI {
           <p class="fine">Run upgrades (charms) stay run-specific. Global ranks are the long-term power curve.</p></div>`;
       }
       if (this.shopCategory === 'research') {
-        return `<div class="side-card odds"><h4>RESEARCH SCIENTIST</h4><p>Doctor Voss converts coins and zombie heads into weapon phases. Every weapon has three phases: Phase 1 is the base form, Phase 3 is the strongest.</p>
+        return `<div class="side-card odds"><h4>RESEARCH SCIENTIST</h4><p>Doctor Voss converts coins and zombie heads into weapon phases. Every weapon has three phases: Phase 1 is the base form and Phase 3 is the strongest. He only upgrades weapons you own, and higher phases unlock locked weapons in the shop.</p>
           <div class="enemy-legend">
-            <div><span style="color:#a8ff7a">Zombie heads</span><b>RARE DROP</b><em>Every dead infected can drop one</em></div>
-            <div><span style="color:#ffd15a">Elites</span><b>50%</b><em>Half of all elites carry a head</em></div>
-            <div><span style="color:#ffbe3b">Bosses</span><b>3+</b><em>Every boss carries at least three</em></div>
+            <div><span style="color:#a8ff7a">Zombie heads</span><b>RARE DROP</b><em>Any infected except Brood Eggs can drop one</em></div>
+            <div><span style="color:#ffd15a">Elites / Hunters</span><b>40% / 50%</b><em>Chance to carry a head</em></div>
+            <div><span style="color:#ffbe3b">Bosses</span><b>ALWAYS</b><em>One head plus 3–5 in the supply cache</em></div>
           </div>
           <div class="odd-foot">Your heads: <b>${fmt(p.zombieHeads)}</b> · Bank: <b>${fmt(p.coins)}</b> coins</div></div>`;
       }
@@ -647,8 +685,29 @@ export class UI {
     if (activeCat.id === 'research') {
       mainHtml = this.researchHtml(p);
     } else {
-      const items = SHOP_ITEMS.filter((i) => i.category === activeCat.id);
-      mainHtml = `<div class="shop-grid">${items.map((item) => this.shopCardHtml(item, p, run, inRun)).join('')}</div>`;
+      let items = SHOP_ITEMS.filter((i) => i.category === activeCat.id);
+      // Ultimate and global tabs run cheapest first; weapon tabs are already sorted by rarity then price.
+      if (activeCat.id === 'ultimates') {
+        items = items.slice().sort((a, b) => (ULTIMATES[a.ultimateId as keyof typeof ULTIMATES]?.price ?? 0) - (ULTIMATES[b.ultimateId as keyof typeof ULTIMATES]?.price ?? 0));
+      }
+      if (activeCat.id === 'global') {
+        items = items.slice().sort((a, b) => (GLOBAL_BY_ID[a.globalId ?? '']?.baseCost ?? 0) - (GLOBAL_BY_ID[b.globalId ?? '']?.baseCost ?? 0));
+      }
+      const showLoadout = activeCat.id === 'primary' || activeCat.id === 'secondary' || activeCat.id === 'melee' || activeCat.id === 'utility';
+      const strip = showLoadout ? (() => {
+        const slots: SlotKey[] = ['primary', 'secondary', 'melee', 'utility'];
+        return `<div class="shop-loadout"><span class="sl-cap">CURRENT LOADOUT</span><div class="sl-slots">${slots.map((slot) => {
+          const w = WEAPONS[p.loadout[slot]] ?? WEAPONS.starter_pistol;
+          const rc = weaponRarityColor(w.rarity);
+          const ph = weaponPhase(p, w.id);
+          return `<button class="sl-slot ${slot === activeCat.id ? 'active' : ''}" type="button" data-action="shop-cat" data-cat="${slot}" style="--rc:${rc}" title="Open ${SLOT_LABELS[slot]}">
+            <span class="sl-ico">${icon(w.icon)}</span>
+            <span class="sl-copy"><small>${SLOT_LABELS[slot]} · ${w.rarity.toUpperCase()}${ph > 1 ? ` · PHASE ${ph}` : ''}</small><b>${escapeHtml(w.name)}</b></span>
+            <em>${icon('check')} EQUIPPED</em>
+          </button>`;
+        }).join('')}</div></div>`;
+      })() : '';
+      mainHtml = `${strip}<div class="shop-grid">${items.map((item) => this.shopCardHtml(item, p, run, inRun)).join('')}</div>`;
     }
     this.setOverlay(
       `<div class="screen pane-screen shop-screen">
@@ -690,21 +749,24 @@ export class UI {
     const accent = isRelic ? '#ffcf6b' : isSupply ? '#6fdcff' : isTraining ? '#ff9d6b' : item.weaponId ? weaponRarityColor(WEAPONS[item.weaponId].rarity) : item.ultimateId ? (ULTIMATES[item.ultimateId as keyof typeof ULTIMATES]?.color ?? '#ffd15a') : item.globalId ? '#8fe6ff' : '#c8d0d8';
     const shortOnCoins = view.disabled && !view.requirement && view.reason.startsWith('Need ');
     const owned = view.owned && (!!item.weaponId || !!item.ultimateId);
+    const weaponDef = item.weaponId ? WEAPONS[item.weaponId] : null;
+    const weaponPhaseNow = weaponDef ? (p.unlockedWeapons.includes(weaponDef.id) ? weaponPhase(p, weaponDef.id) : 1) : 1;
+    const statsHtml = weaponDef ? weaponStatsHtml(weaponDef, weaponPhaseNow) : '';
     const button = view.canEquip && !view.disabled
       ? view.equipped
         ? `<span class="buy-btn disabled equipped-btn">${icon('check')} EQUIPPED</span>`
         : `<button class="buy-btn equip-btn" type="button" data-action="buy" data-id="${item.id}">${icon(item.weaponId ? 'loadout' : 'lightning')} <span>EQUIP</span></button>`
       : view.disabled
         ? view.requirement
-          ? `<span class="buy-btn locked">${icon('lock')} LOCKED</span>`
+          ? `<span class="buy-btn locked">${icon('lock')} LOCKED${item.weaponId && view.price > 0 ? ` · ${icon('coin')} ${fmt(view.price)}` : ''}</span>`
           : shortOnCoins
             ? `<span class="buy-btn disabled">${icon('coin')} ${fmt(view.price)} <span>SHORT</span></span>`
-            : `<span class="buy-btn disabled">${view.maxed ? 'MAXED' : owned ? 'OWNED' : 'LOCKED'}</span>`
+            : `<span class="buy-btn disabled">${view.maxed ? 'MAXED' : owned ? 'OWNED' : view.price > 0 ? `${icon('coin')} ${fmt(view.price)}` : 'LOCKED'}</span>`
         : `<button class="buy-btn" type="button" data-action="buy" data-id="${item.id}">${icon('coin')} ${fmt(view.price)} <span>${item.ultimateId ? 'UNLOCK' : item.globalId ? 'UPGRADE' : owned ? 'EQUIP' : 'BUY'}</span></button>`;
     const reason = view.disabled && view.reason && !view.requirement ? `<div class="shop-reason">${icon('info')} ${escapeHtml(view.reason)}</div>` : '';
     const effect = view.effectNow ? `<div class="shop-effect">${escapeHtml(view.effectNow)}</div>` : '';
     const req = view.requirement ? `<div class="shop-req">${icon('lock')} ${escapeHtml(view.requirement)}</div>` : '';
-    return `<article class="shop-card ${view.disabled ? 'disabled' : ''} ${owned ? 'owned' : ''}" style="--ac:${accent}">
+    return `<article class="shop-card ${view.disabled ? 'disabled' : ''} ${owned ? 'owned' : ''} ${view.equipped ? 'equipped' : ''}" style="--ac:${accent}">
       <div class="sc-head">
         <div class="sc-ico">${icon(item.icon)}</div>
         <div class="sc-title">
@@ -714,6 +776,7 @@ export class UI {
         </div>
       </div>
       <p class="sc-desc">${escapeHtml(item.description)}</p>
+      ${statsHtml}
       ${req}${effect}${reason}
       <div class="sc-foot">
         <span class="sc-level">${escapeHtml(view.levelText)}</span>
@@ -735,9 +798,14 @@ export class UI {
         : view.disabled
           ? `<span class="buy-btn disabled">${icon('lock')} ${escapeHtml(view.reason)}</span>`
           : `<button class="buy-btn" type="button" data-action="upgrade-phase" data-id="${w.id}">${icon('lightning')} UPGRADE TO PHASE ${phase + 1}</button>`;
-      const sniperHint = w.id === 'crossbow' && phase < 2
-        ? `<p class="rc-hint">${icon('sniper')} Phase 2 unlocks the Longwatch Sniper in PRIMARY.</p>`
-        : '';
+      const unlockHints = dependentWeapons(w.id)
+        .filter((d) => !p.unlockedWeapons.includes(d.id))
+        .map((d) => {
+          const need = d.requires?.phase ?? 2;
+          return phase >= need
+            ? `<p class="rc-hint rc-ready">${icon('check')} ${escapeHtml(d.name)} is unlocked — buy it in ${SLOT_LABELS[d.slot]}.</p>`
+            : `<p class="rc-hint">${icon(d.icon)} Phase ${need} unlocks ${escapeHtml(d.name)} in ${SLOT_LABELS[d.slot]}.</p>`;
+        }).join('');
       return `<article class="research-card ${view.maxed ? 'maxed' : ''}" style="--ac:${rc}">
         <div class="rc-top">
           <div class="rc-ico">${icon(w.icon)}</div>
@@ -746,7 +814,7 @@ export class UI {
         </div>
         <div class="phase-track">${pips}<span>${phase === 1 ? 'BASE FORM' : phase === 2 ? 'ENHANCED' : 'APEX FORM'}</span></div>
         <p class="rc-next">${view.maxed ? escapeHtml(view.bonus) : `<b>Next phase:</b> ${escapeHtml(view.bonus)}`}</p>
-        ${sniperHint}
+        ${unlockHints}
         <div class="rc-foot">${cost}${action}</div>
       </article>`;
     }).join('');
@@ -755,7 +823,7 @@ export class UI {
         <div class="research-copy">
           <span class="eyebrow">RESEARCH SCIENTIST // DOCTOR VOSS</span>
           <h3>WEAPON PHASE LAB</h3>
-          <p>Bring me zombie heads and coins. Every weapon has three phases: Phase 1 is where you start, Phase 3 is the strongest. I only work on weapons you already own. The Longwatch Sniper unlocks when the Warden Crossbow reaches Phase 2.</p>
+          <p>Bring me zombie heads and coins. Every weapon has three phases: Phase 1 is where you start, Phase 2 is ENHANCED and Phase 3 is APEX FORM. I only work on weapons you already own. Raising a weapon to the listed phase unlocks locked weapons in the shop; each card shows what it unlocks and what it needs next.</p>
         </div>
       </div>
       <div class="research-grid">${cards}</div>`;
@@ -1094,7 +1162,7 @@ export class UI {
         <div class="modal-card complete-card">
           <span class="eyebrow glow">TRAINING COMPLETE // CERTIFIED SURVIVOR</span>
           <h2>YOU ARE READY</h2>
-          <p>You know how to move, pick a weapon slot, fire, reload, use melee and utility, collect powerups and charms, build killstreaks, charge your ultimate, choose upgrades, spend coins and read the danger level.</p>
+          <p>You know how to move, pick a weapon slot, fire, reload, use melee and utility, collect powerups and charms, build killstreaks, charge your ultimate, choose upgrades, spend coins, read the danger level, order from the shop and upgrade weapon phases at the Research Scientist.</p>
           <div class="complete-keys kb-only">
             <div><kbd>WASD</kbd><span>MOVE</span></div><div><kbd>LMB</kbd><span>FOCUS FIRE</span></div><div><kbd>1–4</kbd><span>SLOTS</span></div>
             <div><kbd>WHEEL</kbd><span>CYCLE SLOTS</span></div><div><kbd>X</kbd><span>SWAP GUNS</span></div><div><kbd>R</kbd><span>RELOAD</span></div>
@@ -1120,12 +1188,15 @@ export class UI {
   /** Tutorial briefing overlays: device-tailored controls, the real-art infected bestiary and the powerup cards. */
   showTutorialBriefing(kind: BriefKind, step: number, total: number) {
     const g = this.game;
+    const p = g.profile;
     const touch = !!g.touch?.enabled;
-    const titles: Record<BriefKind, string> = { controls: 'CONTROLS &amp; KEYBINDS', bestiary: 'INFECTED BESTIARY', powerups: 'POWERUPS &amp; DROPS' };
+    const titles: Record<BriefKind, string> = { controls: 'CONTROLS &amp; KEYBINDS', bestiary: 'INFECTED BESTIARY', powerups: 'POWERUPS &amp; DROPS', economy: 'SHOP, RARITY &amp; LOADOUT', research: 'RESEARCH SCIENTIST' };
     const intros: Record<BriefKind, string> = {
       controls: touch ? 'Detected device: TOUCH SCREEN. These are your on-screen controls.' : 'Detected device: KEYBOARD + MOUSE. These are your keybinds.',
       bestiary: 'Every card shows the real in-game infected, what it does, its special ability and its base stats. Health is not listed because it scales with danger.',
       powerups: 'Everything an infected can drop is listed here with its real in-game look. Walk near loot to pull it in; walls block pickups.',
+      economy: 'Every system outside the fight: coins, heads, the shop and its tabs, rarity, locked weapons, loadout, ultimates, global upgrades, training, run supplies, relics, revives and charms.',
+      research: 'Doctor Voss in the shop RESEARCH tab turns zombie heads and coins into weapon phases. Phases make owned weapons stronger and unlock locked weapons in the shop.',
     };
     const head = `<header class="brief-head"><span class="eyebrow">TRAINING // BRIEFING ${step + 1} / ${total}</span>
         <h2>${titles[kind]}</h2>
@@ -1196,13 +1267,76 @@ export class UI {
         </article>`;
       }).join('')}</div>
       <div class="brief-tips"><b>NOTE</b><span>Artwork is the real in-game sprite. Damage shown is base damage before danger scaling. Health is NOT shown because it scales with danger and Hardcore mode. Elites, Hunters and bosses drop far more coins, charms and zombie heads.</span></div>`;
-    } else {
+    } else if (kind === 'powerups') {
       body = `<div class="brief-bestiary brief-powerups">${POWERUPS.map((p) => `<article class="bestiary-card" style="--ac:${p.ac};--gl:${p.gl}">
           <div class="bc-head"><span class="bc-badge" style="color:${p.gl}">${escapeHtml(p.badge)}</span><h3>${escapeHtml(p.title)}</h3></div>
           <div class="bc-art" style="--ac:${p.ac};--gl:${p.gl}"><canvas class="bc-canvas" data-pickup="${p.kind}" aria-label="${escapeHtml(p.title)}"></canvas></div>
           <p class="bc-behavior">${escapeHtml(p.text)}</p>
         </article>`).join('')}</div>
       <div class="brief-tips"><b>DROPS</b><span>Coins and charms are pulled to you from far away. Ammo boxes and medkits are always picked up, even at full reserve or full health. Every boss drops a supply cache: 5–7 golden charms, a coin burst, 3–5 zombie heads, an ammo box and a medkit.</span></div>`;
+    } else if (kind === 'economy') {
+      const rarityLegend = (['starter', 'uncommon', 'rare', 'epic'] as const).map((r) => `<span style="--rc:${weaponRarityColor(r)}"><i></i>${r.toUpperCase()}</span>`).join('');
+      const loadoutStrip = (['primary', 'secondary', 'melee', 'utility'] as SlotKey[]).map((slot) => {
+        const w = WEAPONS[p.loadout[slot]] ?? WEAPONS.starter_pistol;
+        return `<span class="ec-load-slot" style="--rc:${weaponRarityColor(w.rarity)}">${icon(w.icon)}<b>${escapeHtml(w.name)}</b><small>${SLOT_LABELS[slot]} · ${w.rarity.toUpperCase()}</small></span>`;
+      }).join('');
+      const concepts: { ic: string; title: string; text: string }[] = [
+        { ic: 'coin', title: 'COINS', text: 'Bank currency shared by every run. Every infected drops coins; elites and bosses drop far more. Coins stay in your bank when a run ends.' },
+        { ic: 'head', title: 'ZOMBIE HEADS', text: 'Rare research currency. Every infected except Brood Eggs can drop a head; Elites and Hunters have a 40–50% chance and every boss drops at least one plus 3–5 in its supply cache. Doctor Voss trades heads and coins for weapon phases.' },
+        { ic: 'shop', title: 'MAIN SHOP & FIELD SHOP', text: 'The MAIN SHOP opens from the menu and sells permanent unlocks. The FIELD SHOP opens during a run with B or the SHOP button, adds SUPPLY and RELICS tabs, and those two tabs only last for the current run.' },
+        { ic: 'stats', title: 'SHOP TABS', text: 'PRIMARY, SECONDARY, MELEE, UTILITY and ULTIMATES sell gear. GLOBAL sells permanent account upgrades. RESEARCH upgrades weapon phases. TRAINING sells marksman ranks. SUPPLY and RELICS are run-only. Weapon tabs list owned and locked weapons and mark the equipped one EQUIPPED.' },
+        { ic: 'loadout', title: 'WEAPON RARITY', text: 'Weapons go STARTER → UNCOMMON → RARE → EPIC. Rarer weapons cost more and usually hit harder. The shop weapon tabs and the loadout list sort weapons from low to high rarity and show each weapon’s stats on the card.' },
+        { ic: 'lock', title: 'LOCKED WEAPONS', text: 'Most weapons start LOCKED. Raise the weapon named on the card to the listed phase at the Research Scientist, then buy the unlocked weapon with coins. Every locked card shows what it needs and your current phase. Raise one weapon to unlock a whole branch.' },
+        { ic: 'loadout', title: 'LOADOUT', text: 'Four slots: primary, sidearm, melee and utility. Equip owned weapons in LOADOUT; a weapon bought in the shop is equipped at once. Survivor avatars are free cosmetic choices; gun charms are cosmetic and bought with coins in LOADOUT.' },
+        { ic: 'lightning', title: 'ULTIMATES', text: 'Eight ultimates. Overdrive is free; unlock the rest in ULTIMATES and equip one. Kills, fast killstreaks, charms, headshots, bosses and revives charge the bar. Press F or tap ULT when it is full.' },
+        { ic: 'research', title: 'GLOBAL UPGRADES', text: 'Ten permanent account-wide tracks: damage, health, fire rate, speed, armor, ultimate charge, coins, pickup radius, drop rates and revive discount. They work in every run and never reset.' },
+        { ic: 'crosshair', title: 'MARKSMAN TRAINING', text: 'Permanent starting headshot chance in the TRAINING tab: +3% per rank, 10 ranks, capped at 90%. Headshot chance and headshot damage are separate stats.' },
+        { ic: 'ammo', title: 'SUPPLY & RELICS (RUN ONLY)', text: 'SUPPLY refills ammo or health, or adds damage, fire rate and headshot chance for this run. RELICS raise the odds of Rare, Epic or Legendary upgrades, add a reroll, raise charm value, or reveal extra upgrade analysis for this run. Both reset when the run ends.' },
+        { ic: 'medkit', title: 'REVIVES & HARDCORE', text: 'When you fall in a normal run you can pay bank coins to revive with 55% health. Each revive in the same run costs ×2.7 more and the Emergency Defibrillator global lowers the price. HARDCORE mode makes infected tougher (×1.5 health, ×1.4 damage), adds elites, pays ×1.4 coins and costs 50% more to revive.' },
+        { ic: 'charm', title: 'TWO KINDS OF CHARMS', text: 'Green, red and gold charm pickups fill your upgrade bar and charge your ultimate. Gun charms in LOADOUT are cosmetic and change nothing.' },
+      ];
+      body = `<div class="brief-economy">
+        <div class="brief-loadout"><span class="bl-cap">YOUR CURRENT LOADOUT</span><div class="bl-slots">${loadoutStrip}</div><span class="bl-bank">${icon('coin')} ${fmt(p.coins)} COINS · ${icon('head')} ${fmt(p.zombieHeads)} HEADS IN YOUR BANK</span></div>
+        <div class="brief-concepts">${concepts.map((c) => `<article class="concept-card"><div class="cc-ico">${icon(c.ic)}</div><div><h4>${c.title}</h4><p>${c.text}</p></div></article>`).join('')}</div>
+        <div class="brief-rarities"><span class="br-cap">WEAPON RARITY · LOW TO HIGH</span>${rarityLegend}</div>
+        <div class="brief-tips"><b>ORDER</b><span>Shop weapon tabs and the loadout list run STARTER → UNCOMMON → RARE → EPIC. Every weapon card shows its stats: DMG, RATE, MAG, RESERVE, RANGE and RELOAD for guns; DMG, REACH, ARC, SWING, SWINGS and RECHARGE for melee; POWER or HEAL, CHARGES, RANGE and DELAY for utility. Owned cards show current-phase stats.</span></div>
+      </div>`;
+    } else {
+      const phaseCard = (phase: number, name: string, desc: string) => {
+        const pm = phaseMult(phase);
+        const list = phase === 1
+          ? '<li>Base damage, rate, magazine and reserve</li><li>No phase bonus yet</li>'
+          : `<li>+${Math.round((pm.damage - 1) * 100)}% damage</li><li>+${Math.round((pm.fireRate - 1) * 100)}% fire rate · faster swings</li><li>+${Math.round((pm.mag - 1) * 100)}% magazine and reserve</li><li>−${Math.round((1 - pm.reload) * 100)}% reload time</li><li>+${pm.chargeBonus} melee swing / utility charge${pm.chargeBonus === 1 ? '' : 's'}</li>`;
+        return `<div class="ph-card ph-${phase}"><span class="ph-tag">PHASE ${phase}</span><h4>${name}</h4><p>${desc}</p><ul>${list}</ul></div>`;
+      };
+      const sampleRarities = ['starter', 'uncommon', 'rare', 'epic'] as const;
+      const costRows = sampleRarities.map((r) => {
+        const w = sortWeaponsByRarity(WEAPON_LIST.filter((d) => !d.tutorialOnly && d.rarity === r))[0];
+        const costText = (cost: ReturnType<typeof phaseUpgradeCost>) => (cost ? `${fmt(cost.coins)} + ${fmt(cost.heads)} heads` : '—');
+        return `<div class="cost-row"><span style="color:${weaponRarityColor(r)}">${r.toUpperCase()}</span><b>${escapeHtml(w.name)}</b><em>${costText(phaseUpgradeCost(w, 1))}</em><em>${costText(phaseUpgradeCost(w, 2))}</em></div>`;
+      }).join('');
+      const slots: SlotKey[] = ['primary', 'secondary', 'melee', 'utility'];
+      const tree = slots.map((slot) => {
+        const deps = WEAPON_LIST.filter((w) => w.slot === slot && !w.tutorialOnly && w.requires);
+        const rows = deps.map((w) => {
+          const need = WEAPONS[w.requires!.weaponId];
+          return `<span class="ut-row" style="--rc:${weaponRarityColor(w.rarity)}">${icon(w.icon)}<b>${escapeHtml(w.name)}</b><small>${escapeHtml(need.name)} → PHASE ${w.requires!.phase}</small></span>`;
+        }).join('');
+        return `<div class="ut-col"><h5>${SLOT_LABELS[slot]}</h5>${rows}</div>`;
+      }).join('');
+      body = `<div class="research-brief">
+        <div class="rb-card"><div class="rb-ava">${icon('research')}</div><div><span class="eyebrow">RESEARCH SCIENTIST // DOCTOR VOSS</span><h4>WHO HE IS &amp; WHAT HE DOES</h4><p>Doctor Voss runs the <b>RESEARCH</b> tab in the SHOP. He only upgrades weapons you already own. Bring him coins and zombie heads and he raises one weapon by one phase, from Phase 1 to Phase 2, then to Phase 3.</p></div></div>
+        <div class="rb-bank"><span>${icon('coin')} <b>${fmt(p.coins)}</b> COINS</span><span>${icon('head')} <b>${fmt(p.zombieHeads)}</b> ZOMBIE HEADS</span><small>Heads drop rarely from common infected, often from Elites (40%) and Hunters (50%), and every boss drops one plus 3–5 in its supply cache.</small></div>
+        <div class="ph-cards">${phaseCard(1, 'BASE FORM', 'Every weapon starts here.')}${phaseCard(2, 'ENHANCED', 'First upgrade.')}${phaseCard(3, 'APEX FORM', 'Final upgrade.')}</div>
+        <div class="rb-section"><h5>PHASE COSTS · COINS + ZOMBIE HEADS</h5>
+          <div class="cost-table"><div class="cost-row cost-head"><span>RARITY</span><b>EXAMPLE</b><em>PHASE 1 → 2</em><em>PHASE 2 → 3</em></div>${costRows}</div>
+          <p class="rb-fine">Rarer weapons cost more. Upgrading to Phase 3 costs about 2.5× the Phase 1 → 2 upgrade. The exact price is always on the card in RESEARCH.</p>
+        </div>
+        <div class="rb-section"><h5>WHAT EACH PHASE UNLOCKS · LOCKED WEAPONS BECOME BUYABLE AT THE LISTED PHASE</h5>
+          <div class="unlock-tree">${tree}</div>
+        </div>
+        <div class="brief-tips"><b>HOW TO USE IT</b><span>Open SHOP → RESEARCH, find an owned weapon and press UPGRADE TO PHASE 2 or 3. Phase bonuses apply to that weapon in every run. When a phase unlocks a locked weapon, buy it with coins in its shop tab. Each locked weapon card shows the requirement, your current phase and its coin price, and each RESEARCH card shows what the next phase unlocks.</span></div>
+      </div>`;
     }
     this.setOverlay(
       `<div class="screen pane-screen brief-screen">

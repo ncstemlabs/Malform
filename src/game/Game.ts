@@ -2,7 +2,8 @@ import { clamp, dist, formatTime, pickWeighted, rand, randInt, TAU } from '../co
 import { baseHeadshotChance, clearProfile, createDefaultProfile, hasStoredProfile, loadProfile, saveProfile, trainingCost, weaponPhase } from '../core/storage';
 import type { GraphicsQuality, Profile } from '../core/storage';
 import type { BossId, EnemyKind, GameState, SlotKey, WeatherKind } from '../core/types';
-import { WEAPONS, buildGunRuntime, buildMeleeRuntime, buildUtilityRuntime, createBaseStats, normalizePhase, phaseUpgradeCost, phaseBonusText } from '../data/weapons';
+import { WEAPONS, SLOT_LABELS, buildGunRuntime, buildMeleeRuntime, buildUtilityRuntime, createBaseStats, normalizePhase, phaseUpgradeCost, phaseBonusText, weaponsUnlockedAtPhase } from '../data/weapons';
+import { COIN_INFLATION } from '../data/economy';
 import type { CombatStats, GunRuntime } from '../data/weapons';
 import { CHARMS } from '../data/charms';
 import { BOSS_DEFS, BOSS_ORDER, ENEMY_DEFS } from '../data/enemies';
@@ -718,8 +719,12 @@ export class Game {
     this.audio.unlock();
     this.audio.play('upgrade_pick');
     this.ui.toast(`${def.name} advanced to Phase ${cost.target} — ${phaseBonusText(def, cost.target)}.`, 'good', 'research');
-    if (weaponId === 'crossbow' && phase < 2 && cost.target >= 2) {
-      this.ui.toast('Research note: the Longwatch Sniper is now available in PRIMARY.', 'gold', 'sniper');
+    // Announce every locked weapon that this phase just made available in the shop.
+    const unlockedNow = weaponsUnlockedAtPhase(weaponId, cost.target)
+      .filter((dep) => !this.profile.unlockedWeapons.includes(dep.id) && (dep.requires?.phase ?? 0) > phase);
+    if (unlockedNow.length) {
+      const names = unlockedNow.map((dep) => `${dep.name} in ${SLOT_LABELS[dep.slot]}`).join(' · ');
+      this.ui.toast(`Research note: ${names} ${unlockedNow.length === 1 ? 'is' : 'are'} now available in the shop for coins.`, 'gold', unlockedNow.length === 1 ? unlockedNow[0].icon : 'crown');
     }
     this.ui.showShop(this.state === 'shop' && this.shopReturn === 'run');
     return true;
@@ -728,7 +733,7 @@ export class Game {
   buyShopItem(id: string): boolean {
     const run = this.run;
     // Training shop: the only purchase is the Starter Pistol, and it cannot be skipped.
-    // Checked before getShopItem() because the Starter Pistol is not part of the normal shop catalog.
+    // Checked before getShopItem() because the training price (TUTORIAL_STARTER_COST) differs from the normal catalog price.
     if (run && this.tutorial && isTrainingShopStep(this)) {
       if (id !== 'weapon:starter_pistol') {
         this.audio.play('error');
@@ -997,7 +1002,8 @@ export class Game {
   reviveCost(): number {
     const run = this.run;
     if (!run || run.mode === 'tutorial') return 0;
-    const base = 5000 * Math.pow(2.7, run.reviveCount) * (run.hardcore ? 1.5 : 1);
+    // 1.3.2 price inflation: the revive price rises with every other coin price.
+    const base = 5000 * COIN_INFLATION * Math.pow(2.7, run.reviveCount) * (run.hardcore ? 1.5 : 1);
     const discounted = base * (1 - clamp(run.stats.reviveDiscount, 0, 0.7));
     return Math.max(100, Math.round(discounted / 100) * 100);
   }

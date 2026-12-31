@@ -1,3 +1,5 @@
+import { inflateCoins } from './economy';
+
 export type UltimateId = 'overdrive' | 'gunship' | 'aegis' | 'timefreeze' | 'napalm' | 'orbital' | 'singularity' | 'nuke';
 
 export interface UltimateDef {
@@ -58,6 +60,9 @@ export const ULTIMATE_LIST: UltimateDef[] = [
     duration: 1, tags: ['WIPE ALL NORMAL ENEMIES', 'MASSIVE BOSS DAMAGE', 'CHARGE 500'],
   },
 ];
+
+// 1.3.2 price inflation: ultimate unlock prices are multiplied and rounded to clean thousands.
+for (const u of ULTIMATE_LIST) if (u.price > 0) u.price = inflateCoins(u.price, 1000);
 
 export const ULTIMATES: Record<UltimateId, UltimateDef> = Object.fromEntries(ULTIMATE_LIST.map((u) => [u.id, u])) as Record<UltimateId, UltimateDef>;
 export const STARTER_ULTIMATES: UltimateId[] = ['overdrive'];

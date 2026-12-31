@@ -1,3 +1,5 @@
+import { inflateCoins } from './economy';
+
 export type GlobalId =
   | 'g_damage' | 'g_health' | 'g_firerate' | 'g_speed' | 'g_armor' | 'g_ultcharge'
   | 'g_coin' | 'g_pickup' | 'g_drops' | 'g_revive';
@@ -31,7 +33,9 @@ export const GLOBAL_LIST: GlobalDef[] = [
 
 export const GLOBAL_BY_ID: Record<string, GlobalDef> = Object.fromEntries(GLOBAL_LIST.map((g) => [g.id, g]));
 
-export const globalCost = (def: GlobalDef, rank: number): number => Math.round((def.baseCost * Math.pow(def.costMult, Math.max(0, rank))) / 100) * 100;
+// 1.3.2 price inflation applies to every global rank on top of the exponential rank curve.
+export const globalCost = (def: GlobalDef, rank: number): number =>
+  inflateCoins(Math.round((def.baseCost * Math.pow(def.costMult, Math.max(0, rank))) / 100) * 100);
 
 export interface GlobalBonuses {
   damageMult: number;

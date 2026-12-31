@@ -1,3 +1,5 @@
+import { inflateCoins } from './economy';
+
 /** Cosmetic charms that hang from the survivor's weapon. Purely visual, saved on the profile. */
 export type CharmShape = 'none' | 'bullet' | 'ribbon' | 'skull' | 'ember' | 'star' | 'halo' | 'heart' | 'bolt';
 
@@ -53,9 +55,9 @@ export const CHARM_LIST: CharmDef[] = [
   },
 ];
 
-// 1.3.0 price inflation: cosmetic gun charms rise with every other shop price.
+// 1.3.0 + 1.3.2 price inflation: cosmetic gun charms rise with every other shop price.
 const CHARM_PRICE_INFLATION = 2.4;
-for (const c of CHARM_LIST) if (c.price > 0) c.price = Math.round((c.price * CHARM_PRICE_INFLATION) / 100) * 100;
+for (const c of CHARM_LIST) if (c.price > 0) c.price = inflateCoins(Math.round((c.price * CHARM_PRICE_INFLATION) / 100) * 100);
 
 export const CHARMS: Record<string, CharmDef> = Object.fromEntries(CHARM_LIST.map((c) => [c.id, c]));
 

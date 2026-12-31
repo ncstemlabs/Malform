@@ -5,15 +5,15 @@ import { switchGun } from './combat';
 import type { Enemy } from './entities';
 import type { Game } from './Game';
 
-export type TutorialStepId = 'controls' | 'bestiary' | 'powerups' | 'tour' | 'move' | 'fire' | 'shop' | 'reload' | 'supplies' | 'charms' | 'danger';
+export type TutorialStepId = 'controls' | 'bestiary' | 'powerups' | 'economy' | 'research' | 'tour' | 'move' | 'fire' | 'shop' | 'reload' | 'supplies' | 'charms' | 'danger';
 
 /** New survivors visit the shop and buy the Starter Pistol. Returning survivors skip that step. */
-const NEW_PLAN: TutorialStepId[] = ['controls', 'bestiary', 'powerups', 'tour', 'move', 'fire', 'shop', 'reload', 'supplies', 'charms', 'danger'];
-const RETURNING_PLAN: TutorialStepId[] = ['controls', 'bestiary', 'powerups', 'tour', 'move', 'fire', 'reload', 'supplies', 'charms', 'danger'];
+const NEW_PLAN: TutorialStepId[] = ['controls', 'bestiary', 'powerups', 'economy', 'research', 'tour', 'move', 'fire', 'shop', 'reload', 'supplies', 'charms', 'danger'];
+const RETURNING_PLAN: TutorialStepId[] = ['controls', 'bestiary', 'powerups', 'economy', 'research', 'tour', 'move', 'fire', 'reload', 'supplies', 'charms', 'danger'];
 
-/** Training price of the Starter Pistol. The three training walkers drop exactly this many coins. */
-export const TUTORIAL_STARTER_COST = 150;
-const TUTORIAL_COIN_VALUES = [15, 15, 20];
+/** Training price of the Starter Pistol (1.3.2 inflated). The three training walkers drop exactly this many coins. */
+export const TUTORIAL_STARTER_COST = 450;
+const TUTORIAL_COIN_VALUES = [50, 50, 50];
 
 export interface TutorialState {
   step: number;
@@ -88,13 +88,25 @@ const TXT: Record<TutorialStepId, { title: string; text: string; hint: string; h
   },
   bestiary: {
     title: 'INFECTED BESTIARY',
-    text: 'Every infected type is listed on screen with its real in-game look, behavior, special ability and constant statistics.',
+    text: 'Every infected type is listed on screen with its real in-game look, behavior, special ability and base stats.',
     hint: 'PRESS ENTER OR CLICK CONTINUE',
     hintTouch: 'TAP CONTINUE',
   },
   powerups: {
     title: 'POWERUPS & DROPS',
     text: 'Coins, ammo boxes, medkits, charms and zombie heads drop from infected. Read each one, then continue to the HUD tour.',
+    hint: 'PRESS ENTER OR CLICK CONTINUE',
+    hintTouch: 'TAP CONTINUE',
+  },
+  economy: {
+    title: 'SHOP, RARITY & LOADOUT',
+    text: 'Coins, zombie heads, the shop, weapon rarity, locked weapons, loadout, ultimates, global upgrades, training, supplies, relics, revives and charms are explained on screen.',
+    hint: 'PRESS ENTER OR CLICK CONTINUE',
+    hintTouch: 'TAP CONTINUE',
+  },
+  research: {
+    title: 'RESEARCH SCIENTIST',
+    text: 'Doctor Voss turns coins and zombie heads into weapon phases. Phases make owned weapons stronger and unlock locked weapons. Read the chart, then continue.',
     hint: 'PRESS ENTER OR CLICK CONTINUE',
     hintTouch: 'TAP CONTINUE',
   },
@@ -118,8 +130,8 @@ const TXT: Record<TutorialStepId, { title: string; text: string; hint: string; h
   },
   shop: {
     title: 'THE SHOP',
-    text: 'Coins buy better gear, ultimates, avatars and permanent global upgrades. Buy the Starter Pistol to retire the Noob Pistol. You cannot leave the shop until you buy it.',
-    hint: 'BUY: STARTER PISTOL (150)',
+    text: 'Coins buy weapons, ultimates, training and permanent global upgrades. Buy the Starter Pistol to retire the Noob Pistol. You cannot leave the shop until you buy it.',
+    hint: `BUY: STARTER PISTOL (${TUTORIAL_STARTER_COST})`,
     hintTouch: 'TAP: BUY STARTER PISTOL',
   },
   reload: {
@@ -169,7 +181,7 @@ export const startTutorialStep = (game: Game, step: number) => {
   const info = TXT[id];
   game.ui.showTutorial({ step: tut.step, total: tut.plan.length, title: info.title, text: info.text, hint: info.hint, hintTouch: info.hintTouch });
 
-  if (id === 'controls' || id === 'bestiary' || id === 'powerups') {
+  if (id === 'controls' || id === 'bestiary' || id === 'powerups' || id === 'economy' || id === 'research') {
     // Device-tailored briefing screen: pause gameplay under the overlay until the survivor continues.
     game.state = 'briefing';
     game.ui.hideTutorial();

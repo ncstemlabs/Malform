@@ -1,8 +1,10 @@
 import type { Profile } from '../core/storage';
 import { MAX_HEADSHOT_CHANCE, baseHeadshotChance, trainingCost, TRAINING_MAX_RANK, TRAINING_STEP, weaponPhase } from '../core/storage';
 import {
-  WEAPON_LIST, WEAPONS, SLOT_LABELS, requirementMet, requirementText, phaseUpgradeCost, phaseBonusText, WEAPON_PHASE_MAX, phaseLabel,
+  WEAPON_LIST, WEAPONS, SLOT_LABELS, requirementMet, requirementProgressText, phaseUpgradeCost, phaseBonusText, WEAPON_PHASE_MAX, phaseLabel,
+  sortWeaponsByRarity,
 } from './weapons';
+import { inflateCoins } from './economy';
 import type { WeaponDef } from './weapons';
 import { ULTIMATE_LIST, ULTIMATES } from './ultimates';
 import { GLOBAL_LIST, GLOBAL_BY_ID, globalCost } from './global';
@@ -26,20 +28,21 @@ export interface ShopItem {
 }
 
 export const SHOP_CATEGORIES: { id: ShopCategory; label: string; blurb: string; icon: string }[] = [
-  { id: 'primary', label: 'PRIMARY', blurb: 'Main guns. Owned weapons can be equipped here or in Loadout.', icon: 'rifle' },
+  { id: 'primary', label: 'PRIMARY', blurb: 'Main guns, ordered from low to high rarity. Your equipped weapon is marked EQUIPPED.', icon: 'rifle' },
   { id: 'secondary', label: 'SECONDARY', blurb: 'Sidearms that cover your reloads and close threats.', icon: 'pistol' },
   { id: 'melee', label: 'MELEE', blurb: 'Blades and hammers for when they get too close.', icon: 'knife' },
   { id: 'utility', label: 'UTILITY', blurb: 'Throwables, medical gear and combat drones.', icon: 'utility' },
-  { id: 'ultimates', label: 'ULTIMATES', blurb: 'Permanent ultimate unlocks. Charge the bar, then unleash it.', icon: 'lightning' },
+  { id: 'ultimates', label: 'ULTIMATES', blurb: 'Permanent ultimate unlocks, cheapest first. Charge the bar, then unleash it.', icon: 'lightning' },
   { id: 'global', label: 'GLOBAL', blurb: 'Permanent account-wide upgrades that work in every single run.', icon: 'research' },
-  { id: 'research', label: 'RESEARCH', blurb: 'The Research Scientist trades weapon phases for coins and zombie heads.', icon: 'research' },
+  { id: 'research', label: 'RESEARCH', blurb: 'The Research Scientist trades weapon phases for coins and zombie heads. Phases make weapons stronger and unlock locked weapons.', icon: 'research' },
   { id: 'supply', label: 'SUPPLY', blurb: 'Run-only supplies that help the current run.', icon: 'ammo' },
   { id: 'relics', label: 'RELICS', blurb: 'Run-only luck and upgrade tools.', icon: 'charm' },
   { id: 'training', label: 'TRAINING', blurb: 'Permanent headshot training for every future run.', icon: 'crosshair' },
 ];
 
 export const SHOP_ITEMS: ShopItem[] = [
-  ...WEAPON_LIST.filter((w) => w.price > 0 && !w.tutorialOnly).map((w) => ({
+  // Includes the starter loadout so owned and equipped gear is visible in the shop too. Ordered by rarity, then price.
+  ...sortWeaponsByRarity(WEAPON_LIST.filter((w) => !w.tutorialOnly)).map((w) => ({
     id: `weapon:${w.id}`,
     category: w.slot as ShopItemCategory,
     name: w.name,
@@ -210,17 +213,17 @@ export const getShopView = (item: ShopItem, profile: Profile, run: RunState | nu
       const equipped = profile.loadout[def.slot] === def.id;
       return {
         ...base, price: 0, owned: true, disabled: false, count: 1, canEquip: true, equipped,
-        effectNow: `Owned · ${phaseLabel(phase)}${equipped ? ' · currently equipped' : ' — equip it here or in Loadout'}`,
-        levelText: equipped ? 'EQUIPPED' : 'OWNED',
+        effectNow: `Owned · ${phaseLabel(phase)}${equipped ? ' · currently equipped' : ' — press EQUIP to use it'}`,
+        levelText: `PHASE ${phase} / ${WEAPON_PHASE_MAX}`,
       };
     }
     const met = requirementMet(def, profile.unlockedWeapons, profile.weaponPhases ?? {});
     if (!met) {
-      const req = requirementText(def);
+      const req = requirementProgressText(def, profile.unlockedWeapons, profile.weaponPhases ?? {});
       return {
         ...base, price: def.price, disabled: true, reason: req, requirement: req, count: 0,
         effectNow: 'Locked until the required weapon reaches that phase. Upgrade it at the Research Scientist.',
-        levelText: 'LOCKED',
+        levelText: `PHASE 1 / ${WEAPON_PHASE_MAX}`,
       };
     }
     const short = profile.coins < def.price;
@@ -248,7 +251,7 @@ export const getShopView = (item: ShopItem, profile: Profile, run: RunState | nu
       item.id === 'relic:lucky_coin' ? 'luckyCoin' : item.id === 'relic:fortune_eye' ? 'fortuneEye' : item.id === 'relic:golden_ticket' ? 'goldenTicket' : item.id === 'relic:second_chance' ? 'secondChances' : item.id === 'relic:collector_lens' ? 'collectorLens' : 'scanner'
     ] ?? 0) : 0;
     const max = relicMax[item.id] ?? 1;
-    const prices: Record<string, number[]> = {
+    const basePrices: Record<string, number[]> = {
       'relic:lucky_coin': [190, 280, 370, 460, 550],
       'relic:fortune_eye': [320, 450, 580],
       'relic:golden_ticket': [560, 780],
@@ -256,7 +259,10 @@ export const getShopView = (item: ShopItem, profile: Profile, run: RunState | nu
       'relic:collector_lens': [280, 390, 500, 610, 720],
       'relic:upgrade_scanner': [220],
     };
-    const price = (prices[item.id] ?? [200])[Math.min(cnt, (prices[item.id] ?? [200]).length - 1)];
+    const prices: Record<string, number[]> = Object.fromEntries(
+      Object.entries(basePrices).map(([id, list]) => [id, list.map((p) => inflateCoins(p))]),
+    );
+    const price = (prices[item.id] ?? [inflateCoins(200)])[Math.min(cnt, (prices[item.id] ?? [inflateCoins(200)]).length - 1)];
     const maxed = cnt >= max;
     let effectNow = '';
     if (run) {
@@ -271,11 +277,11 @@ export const getShopView = (item: ShopItem, profile: Profile, run: RunState | nu
   }
 
   // supplies
-  const prices: Record<string, number> = {
+  const prices: Record<string, number> = Object.fromEntries(Object.entries({
     'supply:primary_ammo': 130, 'supply:secondary_ammo': 100, 'supply:ammo_crate': 210, 'supply:full_resupply': 420,
     'supply:med_gel': 130, 'supply:weapon_tuning': 340, 'supply:marksman': 260, 'supply:utility_charge': 90,
-  };
-  let price = prices[item.id] ?? 120;
+  }).map(([id, p]) => [id, inflateCoins(p, 10)]));
+  let price = prices[item.id] ?? inflateCoins(120, 10);
   let maxed = false;
   let effectNow = '';
   let disabled = !!runOnlyReason;
@@ -302,7 +308,7 @@ export const getShopView = (item: ShopItem, profile: Profile, run: RunState | nu
       if (run.health >= run.maxHealth) { disabled = true; reason = 'Health is full'; }
     } else if (item.id === 'supply:weapon_tuning') {
       const cnt = run.modifiers.weaponTuning;
-      price = 340 + 150 * cnt;
+      price = inflateCoins(340 + 150 * cnt, 10);
       maxed = cnt >= 3;
       const next = Math.min(3, cnt + (maxed ? 0 : 1));
       effectNow = `All weapons: damage ×${(1 + 0.10 * next).toFixed(2)} · fire rate ×${(1 + 0.04 * next).toFixed(2)}`;
@@ -310,13 +316,13 @@ export const getShopView = (item: ShopItem, profile: Profile, run: RunState | nu
       if (maxed) { disabled = true; reason = 'Maximum tuning stacks owned'; }
     } else if (item.id === 'supply:marksman') {
       const cnt = run.modifiers.marksman;
-      price = 260 + 140 * cnt;
+      price = inflateCoins(260 + 140 * cnt, 10);
       maxed = cnt >= 12 || run.stats.headshotChance >= MAX_HEADSHOT_CHANCE;
       effectNow = `Headshot chance ${Math.round(run.stats.headshotChance * 100)}% → ${Math.round(Math.min(MAX_HEADSHOT_CHANCE, run.stats.headshotChance + 0.03) * 100)}%`;
       levelText = `BOUGHT ${cnt} THIS RUN`;
       if (maxed) { disabled = true; reason = 'Headshot chance is at maximum'; }
     } else if (item.id === 'supply:utility_charge') {
-      price = 90 + 30 * Math.min(3, u.charges - u.maxCharges + 3);
+      price = inflateCoins(90 + 30 * Math.min(3, u.charges - u.maxCharges + 3), 10);
       effectNow = `Utility charges ${u.charges} / ${u.maxCharges} (+3 max)`;
       if (u.charges >= u.maxCharges + 3) { maxed = true; disabled = true; reason = 'Utility belt is full'; }
       levelText = `HELD ${u.charges} / ${u.maxCharges + 3}`;
@@ -338,7 +344,8 @@ export interface ResearchView {
   levelText: string;
 }
 
-export const RESEARCH_WEAPONS: WeaponDef[] = WEAPON_LIST.filter((w) => !w.tutorialOnly);
+// Research cards follow the same low-to-high rarity order as the shop and loadout.
+export const RESEARCH_WEAPONS: WeaponDef[] = sortWeaponsByRarity(WEAPON_LIST.filter((w) => !w.tutorialOnly));
 
 export const getResearchView = (def: WeaponDef, profile: Profile): ResearchView => {
   const phase = weaponPhase(profile, def.id);

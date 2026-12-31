@@ -1,4 +1,5 @@
 import type { SlotKey, UtilityKind } from '../core/types';
+import { inflateCoins, inflateHeads } from './economy';
 
 export type WeaponRarity = 'starter' | 'common' | 'uncommon' | 'rare' | 'epic';
 export type GunProjectileKind = 'bullet' | 'bolt' | 'shock' | 'heavy';
@@ -82,18 +83,21 @@ export const WEAPON_LIST: WeaponDef[] = [
   }),
   W({
     id: 'shotgun', name: 'Breacher 12', codename: 'M12 BREACHER', slot: 'primary', rarity: 'rare', price: 3200, icon: 'shotgun',
+    requires: { weaponId: 'smg', phase: 2 },
     tagline: 'Devastating at close range.', description: 'Eight pellets per shell. Clears a doorway in one pull of the trigger.',
     damage: 13, fireRate: 1.3, mag: 6, reserve: 36, reloadTime: 2.25, range: 370, projectileSpeed: 1200, spread: 13,
     projectiles: 8, knockback: 120, sound: 'shotgun', color: '#ffb86b', projectileKind: 'heavy',
   }),
   W({
     id: 'burst_rifle', name: 'VK-3 Burst Rifle', codename: 'VK-3', slot: 'primary', rarity: 'rare', price: 4000, icon: 'burst',
+    requires: { weaponId: 'carbine', phase: 2 },
     tagline: 'Three-round precision bursts.', description: 'Controlled bursts with excellent range and accuracy.',
     damage: 27, fireRate: 1.45, mag: 24, reserve: 120, reloadTime: 1.9, range: 700, projectileSpeed: 1700, spread: 1.8,
     projectiles: 1, burst: 3, burstDelay: 0.055, knockback: 45, sound: 'burst', color: '#ffe8a8', projectileKind: 'bullet',
   }),
   W({
     id: 'crossbow', name: 'Warden Crossbow', codename: 'WARDEN-X', slot: 'primary', rarity: 'rare', price: 4800, icon: 'crossbow',
+    requires: { weaponId: 'starter_pistol', phase: 2 },
     tagline: 'Heavy bolts that pierce ranks.', description: 'Slow to load, but each bolt punches through several infected.',
     damage: 155, fireRate: 1.05, mag: 1, reserve: 24, reloadTime: 1.45, range: 800, projectileSpeed: 1500, spread: 0.5,
     projectiles: 1, pierce: 3, knockback: 80, sound: 'crossbow', color: '#d8ffbd', projectileKind: 'bolt',
@@ -107,6 +111,7 @@ export const WEAPON_LIST: WeaponDef[] = [
   }),
   W({
     id: 'minigun', name: 'Ironhail Minigun', codename: 'M7 IRONHAIL', slot: 'primary', rarity: 'epic', price: 12000, icon: 'minigun',
+    requires: { weaponId: 'tmp', phase: 2 },
     tagline: 'A storm of lead. Slow to reload.', description: 'Enormous magazine and blistering fire rate. Slows you down while firing.',
     damage: 13, fireRate: 17, mag: 150, reserve: 300, reloadTime: 3.8, range: 560, projectileSpeed: 1600, spread: 6,
     projectiles: 1, knockback: 25, sound: 'minigun', color: '#ffd27a', projectileKind: 'bullet', movePenalty: 0.86,
@@ -114,12 +119,14 @@ export const WEAPON_LIST: WeaponDef[] = [
 
   W({
     id: 'rail', name: 'Vesper Railgun', codename: 'ARC-RAIL', slot: 'primary', rarity: 'epic', price: 9000, icon: 'shock',
+    requires: { weaponId: 'burst_rifle', phase: 2 },
     tagline: 'One hyper-velocity slug. Total penetration.', description: 'A magnetic rail slug that pierces four infected and hits like a truck. Very slow to cycle.',
     damage: 420, fireRate: 0.55, mag: 3, reserve: 18, reloadTime: 2.4, range: 1150, projectileSpeed: 3200, spread: 0.2,
     projectiles: 1, pierce: 4, knockback: 200, sound: 'crossbow', color: '#b9e6ff', projectileKind: 'bolt',
   }),
   W({
     id: 'flak', name: 'Breaker Auto-Shotgun', codename: 'M12A AUTO', slot: 'primary', rarity: 'epic', price: 6500, icon: 'shotgun',
+    requires: { weaponId: 'shotgun', phase: 2 },
     tagline: 'Automatic shell hose for close crowds.', description: 'Six pellets per shell at automatic speed. Shreds packs but burns through reserves.',
     damage: 11, fireRate: 2.4, mag: 10, reserve: 60, reloadTime: 2.4, range: 400, projectileSpeed: 1250, spread: 15,
     projectiles: 6, knockback: 90, sound: 'shotgun', color: '#ffb86b', projectileKind: 'heavy', movePenalty: 0.94,
@@ -132,6 +139,7 @@ export const WEAPON_LIST: WeaponDef[] = [
   }),
   W({
     id: 'tmp', name: 'Tempest LMG', codename: 'TMP-60', slot: 'primary', rarity: 'rare', price: 4200, icon: 'minigun',
+    requires: { weaponId: 'ak47', phase: 2 },
     tagline: 'Sixty rounds of sustained pressure.', description: 'A light machine gun with a deep magazine and a slow reload. Slows you slightly while firing.',
     damage: 22, fireRate: 11.5, mag: 60, reserve: 240, reloadTime: 3.0, range: 620, projectileSpeed: 1650, spread: 4.4,
     projectiles: 1, knockback: 35, sound: 'minigun', color: '#ffd27a', projectileKind: 'bullet', movePenalty: 0.93,
@@ -152,18 +160,21 @@ export const WEAPON_LIST: WeaponDef[] = [
   }),
   W({
     id: 'compact_smg', name: 'Wasp Compact SMG', codename: 'WASP-C', slot: 'secondary', rarity: 'rare', price: 2200, icon: 'smg',
+    requires: { weaponId: 'backup_handgun', phase: 2 },
     tagline: 'A pocket-sized bullet hose.', description: 'Tiny, fast, and surprisingly hungry. Excellent for swarms at close range.',
     damage: 12, fireRate: 11.5, mag: 18, reserve: 108, reloadTime: 1.35, range: 390, projectileSpeed: 1250, spread: 5.2,
     projectiles: 1, knockback: 25, sound: 'smg', color: '#ffe0a3', projectileKind: 'bullet',
   }),
   W({
     id: 'burst_pistol', name: 'Trident Burst Pistol', codename: 'TRIDENT-3', slot: 'secondary', rarity: 'rare', price: 2600, icon: 'burst',
+    requires: { weaponId: 'revolver', phase: 2 },
     tagline: 'Three-round bursts in a sidearm.', description: 'Delivers precise bursts at mid range without emptying a reserve.',
     damage: 21, fireRate: 1.9, mag: 15, reserve: 75, reloadTime: 1.45, range: 480, projectileSpeed: 1350, spread: 2.2,
     projectiles: 1, burst: 3, burstDelay: 0.05, knockback: 35, sound: 'burst', color: '#ffd27a', projectileKind: 'bullet',
   }),
   W({
     id: 'shock_pistol', name: 'ARC-9 Shock Pistol', codename: 'ARC-9', slot: 'secondary', rarity: 'epic', price: 3600, icon: 'shock',
+    requires: { weaponId: 'burst_pistol', phase: 2 },
     tagline: 'Arcs lightning between infected.', description: 'Every bolt jumps to two nearby targets. Shuts down packs and shields.',
     damage: 28, fireRate: 2.2, mag: 8, reserve: 48, reloadTime: 1.5, range: 460, projectileSpeed: 1450, spread: 1.2,
     projectiles: 1, chain: 2, knockback: 50, sound: 'shock', color: '#77e6ff', projectileKind: 'shock',
@@ -171,12 +182,14 @@ export const WEAPON_LIST: WeaponDef[] = [
 
   W({
     id: 'twin', name: 'Gemini Machine Pistol', codename: 'GEMINI-2', slot: 'secondary', rarity: 'epic', price: 3800, icon: 'smg',
+    requires: { weaponId: 'compact_smg', phase: 2 },
     tagline: 'A sidearm that never stops talking.', description: 'Huge fire rate and a 24-round magazine. Falls off at long range.',
     damage: 13, fireRate: 13, mag: 24, reserve: 144, reloadTime: 1.5, range: 400, projectileSpeed: 1300, spread: 5.0,
     projectiles: 1, knockback: 25, sound: 'smg', color: '#ffe0a3', projectileKind: 'bullet',
   }),
   W({
     id: 'magnum', name: 'Judge Magnum', codename: 'JUDGE-X', slot: 'secondary', rarity: 'rare', price: 2400, icon: 'revolver',
+    requires: { weaponId: 'revolver', phase: 3 },
     tagline: 'Hand cannon that punches through ranks.', description: 'Five heavy rounds that pierce two targets and stagger hard.',
     damage: 95, fireRate: 1.5, mag: 5, reserve: 30, reloadTime: 1.9, range: 600, projectileSpeed: 1600, spread: 1.0,
     projectiles: 1, pierce: 2, knockback: 180, sound: 'revolver', color: '#ffcf73', projectileKind: 'heavy',
@@ -191,18 +204,21 @@ export const WEAPON_LIST: WeaponDef[] = [
   }),
   W({
     id: 'machete', name: 'Rustwatch Machete', codename: 'RUSTWATCH', slot: 'melee', rarity: 'uncommon', price: 1200, icon: 'machete',
+    requires: { weaponId: 'knife', phase: 2 },
     tagline: 'Wide cuts that cause bleeding.', description: 'A broad swing that leaves infected bleeding for several seconds.',
     damage: 74, fireRate: 1, range: 0, reach: 98, arc: 130, cooldown: 0.48, charges: 10, chargeRegen: 3.2,
     knockback: 100, sound: 'melee', color: '#e6d6bd', meleeEffect: 'bleed', bleedDps: 12, bleedTime: 3,
   }),
   W({
     id: 'katana', name: 'Kage Katana', codename: 'KAGE', slot: 'melee', rarity: 'rare', price: 2400, icon: 'katana',
+    requires: { weaponId: 'machete', phase: 2 },
     tagline: 'Long reach, sweeping cuts.', description: 'A elegant blade with a huge cutting arc and excellent reach.',
     damage: 90, fireRate: 1, range: 0, reach: 118, arc: 160, cooldown: 0.46, charges: 10, chargeRegen: 3.0,
     knockback: 110, sound: 'melee', color: '#e8f4ff', meleeEffect: 'none',
   }),
   W({
     id: 'war_hammer', name: 'Titan War Hammer', codename: 'TITAN', slot: 'melee', rarity: 'epic', price: 3800, icon: 'hammer',
+    requires: { weaponId: 'katana', phase: 2 },
     tagline: 'Crushing blows that stun.', description: 'Slow, massive hits that stun everything in front of you.',
     damage: 165, fireRate: 1, range: 0, reach: 108, arc: 100, cooldown: 0.95, charges: 6, chargeRegen: 4.2,
     knockback: 260, sound: 'melee_heavy', color: '#ffb86b', meleeEffect: 'stun', stunTime: 1.1,
@@ -210,6 +226,7 @@ export const WEAPON_LIST: WeaponDef[] = [
 
   W({
     id: 'chainblade', name: 'Ripper Chainblade', codename: 'RIPPER', slot: 'melee', rarity: 'epic', price: 4200, icon: 'katana',
+    requires: { weaponId: 'katana', phase: 3 },
     tagline: 'A screaming blade that never slows.', description: 'Fast wide swings that leave deep bleeding wounds.',
     damage: 105, fireRate: 1, range: 0, reach: 108, arc: 128, cooldown: 0.36, charges: 12, chargeRegen: 2.6,
     knockback: 110, sound: 'melee', color: '#ffd0a0', meleeEffect: 'bleed', bleedDps: 18, bleedTime: 3,
@@ -224,34 +241,38 @@ export const WEAPON_LIST: WeaponDef[] = [
   }),
   W({
     id: 'molotov', name: 'Molotov', codename: 'ASH COCKTAIL', slot: 'utility', rarity: 'uncommon', price: 1600, icon: 'molotov',
+    requires: { weaponId: 'grenade', phase: 2 },
     tagline: 'Leaves a burning zone.', description: 'Shatters into a burning pool that scorches infected for several seconds. 2 charges.',
     damage: 26, fireRate: 1, range: 400, knockback: 0, sound: 'throw', color: '#ff7a3c',
     charges: 2, useCooldown: 1.0, utilityKind: 'molotov',
   }),
   W({
     id: 'medkit', name: 'Field Medkit', codename: 'AID-2', slot: 'utility', rarity: 'uncommon', price: 900, icon: 'medkit',
+    requires: { weaponId: 'grenade', phase: 2 },
     tagline: 'Instantly restores health.', description: 'Use to restore 45 health (improved by healing upgrades). 2 charges.',
     damage: 45, fireRate: 1, range: 0, knockback: 0, sound: 'heal', color: '#5ff0a8',
     charges: 2, useCooldown: 1.2, utilityKind: 'medkit',
   }),
   W({
     id: 'shock_mine', name: 'Tesla Mine', codename: 'TESLA-7', slot: 'utility', rarity: 'rare', price: 2200, icon: 'mine',
+    requires: { weaponId: 'molotov', phase: 2 },
     tagline: 'Stuns and slows nearby infected.', description: 'Deploy at the cursor. The first infected to approach triggers a stunning arc burst. 3 charges.',
     damage: 60, fireRate: 1, range: 360, knockback: 80, sound: 'throw', color: '#77e6ff',
     charges: 3, useCooldown: 0.8, utilityKind: 'shock_mine',
   }),
   W({
     id: 'support_drone', name: 'Watcher Drone', codename: 'WATCHER', slot: 'utility', rarity: 'epic', price: 3400, icon: 'drone',
+    requires: { weaponId: 'shock_mine', phase: 2 },
     tagline: 'Orbiting sentry that fires on threats.', description: 'Deploys a heavy combat drone for 16 seconds. It orbits you, locks laser sights and fires rapidly at nearby infected. 1 charge.',
     damage: 26, fireRate: 4.2, range: 520, knockback: 24, sound: 'deploy', color: '#8ef0ff',
     charges: 1, useCooldown: 1.5, utilityKind: 'drone',
   }),
 ];
 
-// Economy inflation: every shop price is multiplied and rounded to clean hundreds.
+// Economy inflation: the 1.3.0 multiplier plus the 1.3.2 inflation pass, rounded to clean hundreds.
 export const PRICE_INFLATION = 2.4;
 for (const w of WEAPON_LIST) {
-  if (w.price > 0) w.price = Math.round((w.price * PRICE_INFLATION) / 100) * 100;
+  if (w.price > 0) w.price = inflateCoins(Math.round((w.price * PRICE_INFLATION) / 100) * 100);
 }
 
 export const WEAPONS: Record<string, WeaponDef> = Object.fromEntries(WEAPON_LIST.map((w) => [w.id, w]));
@@ -305,7 +326,10 @@ export const phaseUpgradeCost = (def: WeaponDef, currentPhase: number): PhaseUpg
   if (cur >= WEAPON_PHASE_MAX) return null;
   const base = PHASE_COSTS[def.rarity] ?? PHASE_COSTS.common;
   const mul = cur === 1 ? 1 : 2.5;
-  return { coins: Math.round((base.coins * mul * 2.4) / 100) * 100, heads: Math.round(base.heads * mul * 1.8), target: cur + 1 };
+  // 1.3.0 rarity scaling (x2.4 coins) plus the 1.3.2 inflation pass on coins and heads.
+  const coins = inflateCoins(Math.round((base.coins * mul * 2.4) / 100) * 100);
+  const heads = inflateHeads(Math.round(base.heads * mul * 1.8));
+  return { coins, heads, target: cur + 1 };
 };
 
 export const phaseBonusText = (def: WeaponDef, targetPhase: number): string => {
@@ -323,11 +347,32 @@ export const requirementMet = (def: WeaponDef, unlocked: string[], phases: Recor
   return unlocked.includes(def.requires.weaponId) && normalizePhase(phases[def.requires.weaponId] ?? 1) >= def.requires.phase;
 };
 
-export const requirementText = (def: WeaponDef): string => {
+/** Requirement line that also tells the survivor how close they are (not owned / current phase / ready). */
+export const requirementProgressText = (def: WeaponDef, unlocked: string[], phases: Record<string, number>): string => {
   if (!def.requires) return '';
   const req = WEAPONS[def.requires.weaponId];
-  return `Requires ${req?.name ?? def.requires.weaponId} at Phase ${def.requires.phase}`;
+  const name = req?.name ?? def.requires.weaponId;
+  if (!unlocked.includes(def.requires.weaponId)) return `Requires ${name} at Phase ${def.requires.phase} (not owned yet)`;
+  const cur = normalizePhase(phases[def.requires.weaponId] ?? 1);
+  return cur >= def.requires.phase
+    ? `Requires ${name} at Phase ${def.requires.phase} (phase reached)`
+    : `Requires ${name} at Phase ${def.requires.phase} (yours is Phase ${cur})`;
 };
+
+const WEAPON_RARITY_ORDER: Record<WeaponRarity, number> = { starter: 0, common: 1, uncommon: 2, rare: 3, epic: 4 };
+const weaponRarityRank = (def: WeaponDef): number => WEAPON_RARITY_ORDER[def.rarity] ?? 9;
+
+/** Shop, loadout and research order: low to high rarity, then low to high price. */
+export const sortWeaponsByRarity = (list: WeaponDef[]): WeaponDef[] =>
+  list.slice().sort((a, b) => weaponRarityRank(a) - weaponRarityRank(b) || a.price - b.price || a.name.localeCompare(b.name));
+
+/** Weapons that become available once weaponId reaches (or passes) the given phase. */
+export const weaponsUnlockedAtPhase = (weaponId: string, phase: number): WeaponDef[] =>
+  WEAPON_LIST.filter((w) => !w.tutorialOnly && w.requires?.weaponId === weaponId && w.requires.phase <= phase);
+
+/** Weapons still locked behind weaponId, with the phase each one needs. */
+export const dependentWeapons = (weaponId: string): WeaponDef[] =>
+  sortWeaponsByRarity(WEAPON_LIST.filter((w) => !w.tutorialOnly && w.requires?.weaponId === weaponId));
 
 export const phaseLabel = (phase: number) => `PHASE ${normalizePhase(phase)} / ${WEAPON_PHASE_MAX}`;
 
